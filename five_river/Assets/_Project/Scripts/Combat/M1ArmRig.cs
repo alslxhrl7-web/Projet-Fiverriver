@@ -45,6 +45,10 @@ namespace FiveRivers.Combat
         // During the reload gesture the off-screen right shoulder moves down and forward (rig space, metres),
         // so the arm rises from below the view instead of reaching in level from the screen edge.
         public static Vector3 ReloadShoulderShift=new Vector3(0f,-.12f,.06f);
+        // During the reload the forearm turns toward the hand's own axis (as the left arm does in the grip), so the
+        // wrist stays within a natural range (ulnar < 30 deg, flexion/extension < 25 deg) instead of folding.
+        public static float ReloadForearmAlign=.8f;
+        Vector3 rightHandAxisLocal;
         M1Presentation presentation;
 
         void Awake()
@@ -67,6 +71,8 @@ namespace FiveRivers.Combat
             rightWristRest=rightWrist.localRotation;
             leftForearmHandRest=Quaternion.Inverse(leftForearm.rotation)*leftTarget.rotation;
             rightForearmHandRest=Quaternion.Inverse(rightForearm.rotation)*rightTarget.rotation;
+            var middleKnuckle=rightVisualWrist!=null?rightVisualWrist.GetComponentsInChildren<Transform>(true).FirstOrDefault(t=>t.name=="finger3-1.R"):null;
+            if(middleKnuckle!=null)rightHandAxisLocal=rightVisualWrist.InverseTransformDirection(middleKnuckle.position-rightVisualWrist.position).normalized;
             leftSleeveMesh=Instantiate(leftCuff.GetComponent<MeshFilter>().sharedMesh);
             RefineLeftCloth(leftSleeveMesh);
             var leftCloth=Resources.Load<Material>("M1_FP_LeftCloth");
@@ -96,7 +102,10 @@ namespace FiveRivers.Combat
             AlignLeftForearm();
             Solve(leftUpper, leftForearm, leftWrist, leftTarget);
             if(presentation!=null&&presentation.isActiveAndEnabled&&presentation.ReloadArmWeight>0f)
+            {
                 rightUpper.position+=transform.rotation*ReloadShoulderShift*presentation.ReloadArmWeight;
+                AlignRightForearm(presentation.ReloadArmWeight*ReloadForearmAlign);
+            }
             Solve(rightUpper, rightForearm, rightWrist, rightTarget);
             // Palm rotation is shared with the forearm, rather than appearing as
             // an unconstrained swivel at the wrist. The grip target stays fixed.
@@ -326,6 +335,17 @@ namespace FiveRivers.Combat
             var toShoulder=(leftUpper.position-elbow).normalized;
             leftUpper.position=elbow+toShoulder*upper;
             leftForearm.position=elbow;
+        }
+        void AlignRightForearm(float weight)
+        {
+            if(weight<=0f||rightHandAxisLocal.sqrMagnitude<.5f)return;
+            float fore=Vector3.Distance(rightForearm.position,rightWrist.position),upper=Vector3.Distance(rightUpper.position,rightForearm.position);
+            var axis=(rightTarget.rotation*rightHandAxisLocal).normalized;
+            var current=(rightForearm.position-rightTarget.position).normalized;
+            var elbow=rightTarget.position+Vector3.Slerp(current,-axis,weight).normalized*fore;
+            // the upper arm still points back at the off-screen shoulder, so it never crosses the view
+            rightUpper.position=elbow+(rightUpper.position-elbow).normalized*upper;
+            rightForearm.position=elbow;
         }
         static float ShareForearmTwist(Transform forearm,Transform wrist,Transform target,Quaternion handRest)
         {
