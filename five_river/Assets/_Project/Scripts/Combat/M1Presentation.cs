@@ -21,6 +21,9 @@ namespace FiveRivers.Combat
         [SerializeField] M1ReloadMotion reloadMotion;
         Transform[] motionBones;
         Quaternion[] motionRest;
+        // corrective shape that fills the cupped (grip-modelled) right palm while the reload opens the hand
+        SkinnedMeshRenderer palmSkin;
+        int palmShape=-1;
         Vector3 boltRest, handRest, clipRestPos;
         Quaternion clipRestRot=Quaternion.identity;
         Quaternion handFrameRest=Quaternion.identity;
@@ -204,6 +207,7 @@ namespace FiveRivers.Combat
             {
                 rightHand.SetLocalPositionAndRotation(handRest, handRotation);
                 ReloadArmWeight=0f;
+                if(palmShape>=0)palmSkin.SetBlendShapeWeight(palmShape,0f);
                 if (rifle.Reloading && loadedClip != null)
                 {
                     if (motionBones != null) PlayAuthoredReload(motionP, reloadP);
@@ -279,6 +283,9 @@ namespace FiveRivers.Combat
             motionBones=bound;
             motionRest=new Quaternion[bound.Length];
             for(int i=0;i<bound.Length;i++)motionRest[i]=bound[i].localRotation;
+            if(found.TryGetValue("metacarpal2.R",out var palmBone))
+                foreach(var skin in transform.root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    if(System.Array.IndexOf(skin.bones,palmBone)>=0){M1HandProportion.Apply(skin);palmSkin=skin;palmShape=M1PalmFlatten.Add(skin);break;}
         }
 
         // The authored motion is the partial reload (take the old clip out, fetch, thumb the new one home at 66%).
@@ -300,6 +307,8 @@ namespace FiveRivers.Combat
             rightHand.SetLocalPositionAndRotation(Vector3.Lerp(handRest,wrist,w),Quaternion.Slerp(handRotation,wristRotation,w));
             loadedClip.SetLocalPositionAndRotation(clipRestPos+clipOffset,clipRestRot);
             ReloadArmWeight=Window(p,.04f,.16f,.72f,.98f);
+            // open-hand phases: carrying the clip and resting on the receiver after it is home
+            if(palmShape>=0)palmSkin.SetBlendShapeWeight(palmShape,100f*Mathf.Max(Window(p,.22f,.30f,.56f,.62f),Window(p,.62f,.68f,.84f,.90f)));
         }
 
         void ApplyAuthoredFingers(float p)
