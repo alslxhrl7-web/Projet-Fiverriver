@@ -115,6 +115,8 @@ namespace FiveRivers.EditorTools
             mi.materialImportMode = ModelImporterMaterialImportMode.None;
             mi.importAnimation = false;
             mi.addCollider = false;
+            // walk blockers use these meshes as colliders, and the runtime NavMesh build reads them: a player build needs them readable
+            mi.isReadable = true;
             mi.SaveAndReimport();
         }
 
