@@ -15,7 +15,6 @@ namespace FiveRivers.Combat
         readonly Quaternion rightReadyUpperFrame, rightReadyForeRest, rightReadyHandRest;
         readonly bool rightReadyElbowFrameValid;
         readonly Transform[] leftThumb, rightThumb;
-        readonly AuthoredArmPose[] authoredCombatArms;
         readonly System.Collections.Generic.Dictionary<Transform, Quaternion> fingerRest = new System.Collections.Generic.Dictionary<Transform, Quaternion>();
         static readonly Vector3 Butt = new Vector3(0f, -0.02f, -0.375f);
         static readonly Vector3 RightGrip = new Vector3(0f, -0.035f, -0.16f);
@@ -44,7 +43,8 @@ namespace FiveRivers.Combat
             leftThumb = new[] { animator.GetBoneTransform(HumanBodyBones.LeftThumbProximal), animator.GetBoneTransform(HumanBodyBones.LeftThumbIntermediate), animator.GetBoneTransform(HumanBodyBones.LeftThumbDistal) };
             rightThumb = new[] { animator.GetBoneTransform(HumanBodyBones.RightThumbProximal), animator.GetBoneTransform(HumanBodyBones.RightThumbIntermediate), animator.GetBoneTransform(HumanBodyBones.RightThumbDistal) };
             var skeleton = animator.avatar.humanDescription.skeleton;
-            if (fit != null && fit.correctStandingReady && rightUpper != null && rightFore != null && rightHand != null
+            // Park (carry profile) needs the same native-hinge elbow rebuild when he shoulders the rifle to fire.
+            if (fit != null && (fit.correctStandingReady || fit.correctCarryPose) && rightUpper != null && rightFore != null && rightHand != null
                 && rightFore.parent == rightUpper && rightHand.parent == rightFore)
             {
                 rightReadyForeRest = SkeletonRotation(rightFore, skeleton);
@@ -61,29 +61,13 @@ namespace FiveRivers.Combat
             foreach (var chain in leftFingers) CacheFingerRest(chain, skeleton);
             foreach (var chain in rightFingers) CacheFingerRest(chain, skeleton);
             CacheFingerRest(leftThumb, skeleton); CacheFingerRest(rightThumb, skeleton);
-            // Park's carry profile is separate from the three regular soldiers.
-            // Read his delivered fire-arm pose once; never resample the live rig per frame.
-            if (fit != null && fit.correctCarryPose && !fit.correctShoulderedHands)
-                authoredCombatArms = CacheAuthoredCombatArms(animator);
         }
 
         public void Apply(Vector3 aim, float recoil)
         {
-            if (fit != null && fit.isActiveAndEnabled && fit.correctCarryPose
-                && !fit.correctShoulderedHands && authoredCombatArms != null)
-            {
-                foreach (var pose in authoredCombatArms) pose.Restore();
-                var handAxis = leftHand.position - rightHand.position;
-                if (handAxis.sqrMagnitude > .001f)
-                {
-                    var authoredRotation = Quaternion.LookRotation(handAxis, root.up);
-                    weapon.SetPositionAndRotation(rightHand.position - authoredRotation * RightGrip
-                        - authoredRotation * Vector3.forward * recoil, authoredRotation);
-                }
-                LookAt(aim);
-                return;
-            }
-            var currentFit = fit != null && fit.isActiveAndEnabled && fit.correctShoulderedHands ? fit : null;
+            // Park (carry profile) shoulders the rifle with the same contacts as the others: his delivered fire-arm
+            // pose held the rifle at chest height once the crouch clip was straightened (2026-11-09).
+            var currentFit = fit != null && fit.isActiveAndEnabled && (fit.correctShoulderedHands || fit.correctCarryPose) ? fit : null;
             var shoulder = rightUpper.position + (currentFit != null ? root.TransformDirection(currentFit.shoulderOffset) : root.up * 0.025f);
             var forward = (aim - shoulder).normalized;
             var rotation = Quaternion.LookRotation(forward, root.up);
@@ -93,6 +77,8 @@ namespace FiveRivers.Combat
             var leftRotation = handDelta * leftHand.rotation;
             weapon.SetPositionAndRotation(shoulder - rotation * Butt - forward * recoil, rotation);
             Solve(rightUpper, rightFore, rightHand, weapon.TransformPoint(currentFit != null ? currentFit.triggerWristGrip : RightGrip), rightRotation, currentFit != null ? root.TransformDirection(currentFit.rightElbowDirection) : Vector3.zero, currentFit);
+            // His rig keeps a large upper-arm/forearm roll from the solve; rebuild the native elbow hinge as for the ready actor.
+            if (currentFit != null && currentFit.correctCarryPose && !currentFit.correctShoulderedHands) AlignStandingRightElbow(rightRotation);
             if (currentFit != null)
             {
                 leftRotation = SupportRotation(currentFit.supportPalmDirection);
@@ -122,53 +108,7 @@ namespace FiveRivers.Combat
             }
         }
 
-        readonly struct AuthoredArmPose
-        {
-            readonly Transform bone;
-            readonly Vector3 position, scale;
-            readonly Quaternion rotation;
-
-            public AuthoredArmPose(Transform target)
-            {
-                bone = target;
-                position = target.localPosition;
-                rotation = target.localRotation;
-                scale = target.localScale;
-            }
-
-            public void Restore()
-            {
-                bone.SetLocalPositionAndRotation(position, rotation);
-                bone.localScale = scale;
-            }
-        }
-
-        AuthoredArmPose[] CacheAuthoredCombatArms(Animator animator)
-        {
-            AnimationClip fire = null;
-            foreach (var clip in animator.runtimeAnimatorController.animationClips)
-                if (clip.name == "A_ROK_Fire_Crouch") { fire = clip; break; }
-            if (fire == null) return null;
-
-            var transforms = animator.GetComponentsInChildren<Transform>(true);
-            var original = new AuthoredArmPose[transforms.Length];
-            for (int i = 0; i < transforms.Length; i++) original[i] = new AuthoredArmPose(transforms[i]);
-            var leftShoulder = animator.GetBoneTransform(HumanBodyBones.LeftShoulder) ?? leftUpper;
-            var rightShoulder = animator.GetBoneTransform(HumanBodyBones.RightShoulder) ?? rightUpper;
-            var arms = new System.Collections.Generic.List<AuthoredArmPose>();
-            try
-            {
-                fire.SampleAnimation(animator.gameObject, Mathf.Min(.1f, fire.length));
-                foreach (var bone in transforms)
-                    if (bone == leftShoulder || bone.IsChildOf(leftShoulder)
-                        || bone == rightShoulder || bone.IsChildOf(rightShoulder))
-                        arms.Add(new AuthoredArmPose(bone));
-            }
-            finally { foreach (var pose in original) pose.Restore(); }
-            return arms.Count > 0 ? arms.ToArray() : null;
-        }
-
-        // Standing carry remains separate from Park's authored combat arms.
+        // Standing carry: the ready pose for the opt-in actor, Park's carry profile otherwise.
         public bool TryApplyCarry()
         {
             if (fit == null || !fit.isActiveAndEnabled) return false;
