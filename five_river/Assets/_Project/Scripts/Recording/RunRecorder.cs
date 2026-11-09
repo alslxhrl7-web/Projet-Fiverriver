@@ -27,7 +27,7 @@ namespace FiveRivers.Recording
         static readonly FlowSection[] MissionSections = {
             FlowSection.Tutorial, FlowSection.Scout, FlowSection.Assault, FlowSection.Regroup,
             FlowSection.WestAssault, FlowSection.Silence, FlowSection.Tank, FlowSection.AllySupport,
-            FlowSection.Dawn, FlowSection.HillAssault, FlowSection.Result
+            FlowSection.HillAssault, FlowSection.Dawn, FlowSection.Result
         };
         FlowSection[] Sections => director.Flow.IsExpanded ? MissionSections : ExhibitSections;
 

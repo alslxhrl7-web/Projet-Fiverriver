@@ -8,10 +8,20 @@ using UnityEngine.AI;
 
 namespace FiveRivers.Narrative
 {
-    // The path follows the right trench opening and the authored east-slope cover positions.
+    // Expanded order (2026-11-09): after the tank, Park Yong-pal leads the ridge assault along the right trench
+    // opening and the authored east-slope covers; the surviving riflemen follow (HillAllies). Reporting the crest
+    // starts the dawn: the squad holds the summit, the new student soldier Yun Tae-seok climbs up to the player,
+    // and after his greeting Park gives him Man-su's place before the names and letters.
     public sealed class HillAssaultDirector : MonoBehaviour
     {
         enum Stage { Exit, LowerSlope, UpperSlope, Ridge, Summit }
+        enum Arrival { Waiting, Climbing, Talking, Closing }
+
+        // Tae-seok appears out of view on the slope below the crest and walks the last stretch up.
+        const float ClimbStartDistance = 18f, ClimbSpeed = 1.8f, WalkClipSpeed = 1.3f, MeetDistance = 3.2f, StandOff = 2.6f;
+        // The crest is captured by reaching the highest boulder on the hill top (the player cannot stand on it).
+        const float SummitReach = 3.5f, SummitRockSearch = 40f;
+        static readonly int SpeedId = Animator.StringToHash("Speed");
 
         FlowDirector director;
         DawnDirector dawn;
@@ -24,19 +34,30 @@ namespace FiveRivers.Narrative
         GameText copy;
         Stage stage;
         bool started;
-        bool summitReached;
         readonly List<Transform> pendingDefenders = new List<Transform>();
         float nextSpawnAttempt;
-        Vector3? companionGoal;
         readonly List<EnemyAgent> defenders = new List<EnemyAgent>();
         readonly Plane[] planes = new Plane[6];
         HillAllies alliesInstance; // created on demand: field initialisers do not run on every play-mode entry path
         HillAllies allies => alliesInstance ??= new HillAllies();
 
-        public void Configure(FlowDirector flow, DawnDirector arrival, LevelPoints level, Camera camera)
+        Arrival arrival;
+        bool arrivalStarted;
+        Transform climber;
+        Animator climberAnimator;
+        bool climberWalking;
+        readonly List<Vector3> climbPath = new List<Vector3>();
+        int climbCorner;
+        float nextClimbPath;
+        float nextLineAt;
+        NavMeshPath navPathInstance;
+        NavMeshPath navPath => navPathInstance ??= new NavMeshPath();
+        Vector3? summitRock;
+
+        public void Configure(FlowDirector flow, DawnDirector arrivalDirector, LevelPoints level, Camera camera)
         {
             director = flow;
-            dawn = arrival;
+            dawn = arrivalDirector;
             copy = FindFirstObjectByType<NarrativeDirector>().Text;
             points = level;
             view = camera;
@@ -61,7 +82,14 @@ namespace FiveRivers.Narrative
 
         void OnSectionChanged(FlowTransition change)
         {
-            if (change.From == FlowSection.HillAssault || change.To == FlowSection.HillAssault)
+            // The captured crest stays manned through the dawn; everything is sent home when the episode closes.
+            if (change.From == FlowSection.HillAssault && change.To == FlowSection.Dawn)
+            {
+                ResetArrival();
+                return;
+            }
+            if (change.From == FlowSection.HillAssault || change.To == FlowSection.HillAssault
+                || change.From == FlowSection.Dawn || change.To == FlowSection.Dawn)
                 ResetAssault();
         }
 
@@ -73,14 +101,26 @@ namespace FiveRivers.Narrative
         void ResetAssault()
         {
             started = false;
-            summitReached = false;
             pendingDefenders.Clear();
             nextSpawnAttempt = 0f;
             stage = Stage.Exit;
-            companionGoal = null;
             defenders.Clear(); // EnemyDirector owns actual agent cleanup on retry/exit.
             allies.End();
             player.SetHillExit(null);
+            ResetArrival();
+        }
+
+        void ResetArrival()
+        {
+            arrival = Arrival.Waiting;
+            arrivalStarted = false;
+            climber = null; // DawnDirector owns and destroys the body
+            climberAnimator = null;
+            climberWalking = false;
+            climbPath.Clear();
+            climbCorner = 0;
+            nextClimbPath = 0f;
+            nextLineAt = 0f;
         }
 
         void Update()
@@ -89,17 +129,7 @@ namespace FiveRivers.Narrative
             if (!flow.IsExpanded || flow.Paused) return;
             if (flow.Section == FlowSection.Dawn)
             {
-                var student = dawn.TaeSeok;
-                if (student == null) return;
-                float distance = Distance(student.position);
-                bool near = distance <= 3.2f && student.gameObject.activeInHierarchy;
-                string key = near ? copy.meetTaeSeok : distance <= 4f ? copy.watchTruck : copy.findTaeSeok;
-                ShowGuide(key, key == copy.findTaeSeok ? Guide(key, student.position) : key);
-                if (near && player.Gate.CanAct && player.Controls.Resupply.WasPressedThisFrame())
-                {
-                    subtitles.Say(copy.taeSeokMeets);
-                    flow.ReportGoalMet(FlowSection.Dawn);
-                }
+                UpdateArrival(flow);
                 return;
             }
             if (flow.Section != FlowSection.HillAssault) return;
@@ -108,7 +138,7 @@ namespace FiveRivers.Narrative
                 started = true;
                 allies.Begin();
                 player.SetHillExit(ExitPoint.x);
-                subtitles.Say(copy.taeSeokDeparts);
+                subtitles.Say(copy.parkDeparts);
             }
 
             if (pendingDefenders.Count > 0 && Time.time >= nextSpawnAttempt)
@@ -122,7 +152,6 @@ namespace FiveRivers.Narrative
                     pendingDefenders.RemoveAt(i);
                 }
             }
-            MoveCompanionWhenUnseen();
             var goal = StageGoal();
             allies.Tick(player.transform.position, goal - player.transform.position);
             int remaining = pendingDefenders.Count;
@@ -130,47 +159,182 @@ namespace FiveRivers.Narrative
                 if (defender != null && defender.Alive) remaining++;
             string target = StageName();
             string cueText = remaining > 0 ? string.Format(copy.hillDefenderCount, target, remaining) : target;
+            if (stage == Stage.Summit)
+            {
+                // Reaching the top boulder captures the crest and brings the dawn; a last defender does not block it.
+                if (Distance(goal) <= SummitReach) flow.ReportGoalMet(FlowSection.HillAssault);
+                else ShowGuide(cueText, Guide(cueText, goal));
+                return;
+            }
             if (remaining != 0 || Distance(goal) > (stage == Stage.Exit ? 4f : 5.5f))
             {
                 ShowGuide(cueText, Guide(cueText, goal));
                 return;
             }
-            if (stage == Stage.Summit)
-            {
-                if (!summitReached)
-                {
-                    summitReached = true;
-                    AssignCompanionCover(goal);
-                }
-                // Deliberate action at the captured crest closes the episode.
-                objective.Show(copy.hillReport, true);
-                if (player.Gate.CanAct && player.Controls.Resupply.WasPressedThisFrame())
-                    flow.ReportGoalMet(FlowSection.HillAssault);
-                return;
-            }
-            AssignCompanionCover(goal);
             stage++;
             defenders.Clear();
             switch (stage)
             {
                 case Stage.LowerSlope:
                     Spawn(points.assaultCovers[8]);
-                    subtitles.Say(copy.taeSeokLower);
+                    subtitles.Say(copy.parkLower);
                     break;
                 case Stage.UpperSlope:
                     Spawn(points.assaultCovers[2]);
                     Spawn(points.assaultCovers[1]);
-                    subtitles.Say(copy.taeSeokUpper);
+                    subtitles.Say(copy.parkUpper);
                     break;
                 case Stage.Ridge:
                     Spawn(points.assaultCovers[9]);
-                    subtitles.Say(copy.taeSeokRidge);
+                    subtitles.Say(copy.parkRidge);
                     break;
                 case Stage.Summit:
                     Spawn(points.enemySpawns[2]);
-                    subtitles.Say(copy.taeSeokSummit);
+                    subtitles.Say(copy.parkSummit);
                     break;
             }
+        }
+
+        // Dawn on the crest: hold the squad, bring Tae-seok up the slope, greet him, then Park's line ends the episode.
+        void UpdateArrival(DemoFlow flow)
+        {
+            if (!arrivalStarted)
+            {
+                arrivalStarted = true;
+                allies.Hold(player.transform.position);
+            }
+            switch (arrival)
+            {
+                case Arrival.Waiting:
+                    if (!TrySpawnClimber())
+                    {
+                        ShowGuide(copy.watchTruck, copy.watchTruck);
+                        return;
+                    }
+                    arrival = Arrival.Climbing;
+                    break;
+                case Arrival.Climbing:
+                    if (climber == null) { arrival = Arrival.Waiting; return; }
+                    TickClimber();
+                    bool near = Distance(climber.position) <= MeetDistance;
+                    string key = near ? copy.meetTaeSeok : copy.findTaeSeok;
+                    ShowGuide(key, near ? key : Guide(key, climber.position));
+                    if (near && player.Gate.CanAct && player.Controls.Resupply.WasPressedThisFrame())
+                    {
+                        StopClimber();
+                        objective.Hide();
+                        lastGuideKey = lastGuideText = null;
+                        subtitles.Say(copy.taeSeokMeets);
+                        nextLineAt = Time.time + copy.taeSeokMeets.duration + .3f;
+                        arrival = Arrival.Talking;
+                    }
+                    break;
+                case Arrival.Talking:
+                    FaceClimberToPlayer();
+                    if (Time.time < nextLineAt) return;
+                    subtitles.Say(copy.parkMansuPlace);
+                    nextLineAt = Time.time + copy.parkMansuPlace.duration + .5f;
+                    arrival = Arrival.Closing;
+                    break;
+                case Arrival.Closing:
+                    FaceClimberToPlayer();
+                    if (Time.time >= nextLineAt) flow.ReportGoalMet(FlowSection.Dawn);
+                    break;
+            }
+        }
+
+        // Pick a NavMesh spot on the slope below the crest that the player cannot see right now.
+        bool TrySpawnClimber()
+        {
+            var crest = player.transform.position;
+            var downhill = points.assaultCovers[9].position - crest; // the way the assault came up
+            downhill.y = 0f;
+            if (downhill.sqrMagnitude < .01f) downhill = -player.transform.forward;
+            downhill.Normalize();
+            GeometryUtility.CalculateFrustumPlanes(view, planes);
+            for (int i = 0; i < 8; i++)
+            {
+                // Straight down the slope first, then fanning out to either side.
+                float yaw = (i % 2 == 0 ? 1 : -1) * ((i + 1) / 2) * 35f;
+                var candidate = crest + Quaternion.Euler(0f, yaw, 0f) * downhill * ClimbStartDistance;
+                if (!NavMesh.SamplePosition(candidate, out var hit, 6f, NavMesh.AllAreas)) continue;
+                // Generous box: a spawn just past the screen edge would still read as popping in.
+                var body = new Bounds(hit.position + Vector3.up, new Vector3(5f, 5f, 5f));
+                if (GeometryUtility.TestPlanesAABB(planes, body)) continue;
+                var facing = crest - hit.position;
+                facing.y = 0f;
+                climber = dawn.SpawnClimber(hit.position, facing.sqrMagnitude > .01f ? Quaternion.LookRotation(facing) : Quaternion.identity);
+                if (climber == null) return false;
+                climberAnimator = climber.GetComponentInChildren<Animator>();
+                nextClimbPath = 0f;
+                return true;
+            }
+            return false;
+        }
+
+        void TickClimber()
+        {
+            if (Distance(climber.position) <= StandOff)
+            {
+                StopClimber();
+                FaceClimberToPlayer();
+                return;
+            }
+            if (Time.time >= nextClimbPath)
+            {
+                nextClimbPath = Time.time + 1f;
+                climbPath.Clear();
+                climbCorner = 1;
+                if (NavMesh.SamplePosition(player.transform.position, out var goal, 3f, NavMesh.AllAreas)
+                    && NavMesh.CalculatePath(climber.position, goal.position, NavMesh.AllAreas, navPath)
+                    && navPath.status != NavMeshPathStatus.PathInvalid)
+                    climbPath.AddRange(navPath.corners);
+            }
+            if (climbCorner >= climbPath.Count)
+            {
+                StopClimber();
+                FaceClimberToPlayer();
+                return;
+            }
+            var next = climbPath[climbCorner];
+            var flat = next - climber.position;
+            flat.y = 0f;
+            if (flat.sqrMagnitude < .04f)
+            {
+                climbCorner++;
+                return;
+            }
+            climber.rotation = Quaternion.RotateTowards(climber.rotation, Quaternion.LookRotation(flat), 240f * Time.deltaTime);
+            var position = Vector3.MoveTowards(climber.position, next, ClimbSpeed * Time.deltaTime);
+            var terrain = Terrain.activeTerrain;
+            if (terrain != null) position.y = terrain.SampleHeight(position) + terrain.transform.position.y + .008f;
+            climber.position = position;
+            if (!climberWalking && climberAnimator != null)
+            {
+                climberAnimator.speed = ClimbSpeed / WalkClipSpeed; // feet keep pace with the ground speed
+                climberAnimator.SetFloat(SpeedId, ClimbSpeed);
+                climberAnimator.CrossFadeInFixedTime("Walk_Tired", .15f);
+            }
+            climberWalking = true;
+        }
+
+        void StopClimber()
+        {
+            if (!climberWalking) return;
+            climberWalking = false;
+            if (climberAnimator == null) return;
+            climberAnimator.speed = 1f;
+            climberAnimator.SetFloat(SpeedId, 0f);
+            climberAnimator.CrossFadeInFixedTime("Idle_Stand", .25f);
+        }
+
+        void FaceClimberToPlayer()
+        {
+            if (climber == null) return;
+            var toPlayer = player.transform.position - climber.position;
+            toPlayer.y = 0f;
+            if (toPlayer.sqrMagnitude > .01f)
+                climber.rotation = Quaternion.RotateTowards(climber.rotation, Quaternion.LookRotation(toPlayer), 180f * Time.deltaTime);
         }
 
         Vector3 ExitPoint => points.moundTop.position + new Vector3(6f, 0f, 8f);
@@ -183,8 +347,27 @@ namespace FiveRivers.Narrative
                 case Stage.LowerSlope: return points.assaultCovers[8].position;
                 case Stage.UpperSlope: return points.assaultCovers[2].position;
                 case Stage.Ridge: return points.assaultCovers[9].position;
-                default: return points.enemySpawns[2].position;
+                default: return SummitRock();
             }
+        }
+
+        // The highest boulder within reach of the authored summit point, found once per scene.
+        Vector3 SummitRock()
+        {
+            if (summitRock.HasValue) return summitRock.Value;
+            var anchor = points.enemySpawns[2].position;
+            Vector3 best = anchor;
+            float bestHeight = float.NegativeInfinity;
+            foreach (var rock in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude))
+            {
+                var parent = rock.transform.parent;
+                if (parent == null || !parent.name.StartsWith("Granite_Boulder")) continue;
+                var centre = rock.bounds.center;
+                if (new Vector2(centre.x - anchor.x, centre.z - anchor.z).magnitude > SummitRockSearch) continue;
+                if (centre.y > bestHeight) { bestHeight = centre.y; best = centre; }
+            }
+            summitRock = best;
+            return best;
         }
 
         string StageName()
@@ -234,31 +417,6 @@ namespace FiveRivers.Narrative
             // Five-metre bands keep the existing objective entrance animation readable while walking.
             int metres = Mathf.Max(5, Mathf.RoundToInt(delta.magnitude / 5f) * 5);
             return string.Format(copy.hillNavigation, text, heading, metres);
-        }
-
-        void AssignCompanionCover(Vector3 secured)
-        {
-            Vector3 offset = stage == Stage.Summit ? Vector3.back * 4.5f : new Vector3(-2.5f, 0f, -3f);
-            companionGoal = NavMesh.SamplePosition(secured + offset, out var hit, 5f, NavMesh.AllAreas)
-                ? hit.position : secured;
-        }
-
-        void MoveCompanionWhenUnseen()
-        {
-            if (!companionGoal.HasValue) return;
-            var student = dawn.TaeSeok;
-            if (student == null) { companionGoal = null; return; }
-            var next = companionGoal.Value;
-            GeometryUtility.CalculateFrustumPlanes(view, planes);
-            var body = new Bounds(student.position + Vector3.up, new Vector3(1.3f, 2.4f, 1.3f));
-            if (GeometryUtility.TestPlanesAABB(planes, body)) return;
-            body.center = next + Vector3.up;
-            if (GeometryUtility.TestPlanesAABB(planes, body)) return;
-            var heading = StageGoal() - next;
-            heading.y = 0f;
-            var facing = heading.sqrMagnitude > .01f ? Quaternion.LookRotation(heading) : student.rotation;
-            student.SetPositionAndRotation(next, facing);
-            companionGoal = null;
         }
     }
 }

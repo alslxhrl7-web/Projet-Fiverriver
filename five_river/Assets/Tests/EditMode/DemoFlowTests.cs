@@ -84,16 +84,17 @@ namespace FiveRivers.Tests
             flow.ReportGoalMet(FlowSection.Silence);
             flow.Tick(config.s4Min);
             Assert.AreEqual(FlowSection.Tank, flow.Section);
+            // 전차 → 능선 탈환 → 정상의 새벽(보충병 합류) → 결말 (결정 2026-11-09)
             flow.ReportGoalMet(FlowSection.Tank);
-            flow.Tick(config.dawnCap - 1);
-            Assert.AreEqual(FlowSection.Dawn, flow.Section);
-            Assert.IsTrue(flow.CombatLocked);
-            flow.ReportGoalMet(FlowSection.Dawn);
             Assert.AreEqual(FlowSection.HillAssault, flow.Section);
             Assert.IsFalse(flow.CombatLocked);
             flow.ReportPlayerDied();
             Assert.AreEqual(FlowCheckpoint.HillAssault, retries.Last());
             flow.ReportGoalMet(FlowSection.HillAssault);
+            flow.Tick(config.dawnCap - 1);
+            Assert.AreEqual(FlowSection.Dawn, flow.Section);
+            Assert.IsTrue(flow.CombatLocked);
+            flow.ReportGoalMet(FlowSection.Dawn);
             flow.Tick(config.resultCap - 1);
             Assert.AreEqual(FlowSection.Result, flow.Section);
             Assert.IsFalse(flow.ForcedTankTriggered || flow.ForcedEndingTriggered);
@@ -120,8 +121,8 @@ namespace FiveRivers.Tests
         // 장면 사건(스폰 · 엄폐 도착 · 합류)이 끝내 오지 않아도 구간 안전 상한에서 다음 구간으로 넘어간다 (FLOW.md 1번).
         [TestCase(FlowSection.Regroup, FlowSection.WestAssault, 0)]
         [TestCase(FlowSection.WestAssault, FlowSection.Silence, 1)]
-        [TestCase(FlowSection.Dawn, FlowSection.HillAssault, 0)]
-        [TestCase(FlowSection.HillAssault, FlowSection.Result, 1)]
+        [TestCase(FlowSection.HillAssault, FlowSection.Dawn, 1)]
+        [TestCase(FlowSection.Dawn, FlowSection.Result, 0)]
         [TestCase(FlowSection.Result, FlowSection.Title, 0)]
         public void ExpandedSection_SafetyCapAdvancesWithoutGoal(FlowSection section, FlowSection next, int expectedRetreats)
         {
@@ -145,8 +146,8 @@ namespace FiveRivers.Tests
 
         [TestCase(FlowSection.Regroup, FlowSection.WestAssault)]
         [TestCase(FlowSection.WestAssault, FlowSection.Silence)]
-        [TestCase(FlowSection.Dawn, FlowSection.HillAssault)]
-        [TestCase(FlowSection.HillAssault, FlowSection.Result)]
+        [TestCase(FlowSection.HillAssault, FlowSection.Dawn)]
+        [TestCase(FlowSection.Dawn, FlowSection.Result)]
         [TestCase(FlowSection.Result, FlowSection.Title)]
         public void ExpandedSection_GoalBeforeSafetyCapAdvancesAsGoalMet(FlowSection section, FlowSection next)
         {
@@ -173,6 +174,11 @@ namespace FiveRivers.Tests
             Assert.AreEqual(1, Count(FlowSection.Regroup));
             Assert.AreEqual(1, Count(FlowSection.HillAssault));
             Assert.AreEqual(1, Count(FlowSection.Result));
+            // 전차 실패 → 아군 지원에서도 능선 탈환 → 새벽 합류 → 결말 순서를 지킨다
+            var order = log.Select(t => t.To).ToList();
+            Assert.Less(order.IndexOf(FlowSection.AllySupport), order.IndexOf(FlowSection.HillAssault));
+            Assert.Less(order.IndexOf(FlowSection.HillAssault), order.IndexOf(FlowSection.Dawn));
+            Assert.Less(order.IndexOf(FlowSection.Dawn), order.IndexOf(FlowSection.Result));
             Assert.IsFalse(flow.ForcedTankTriggered || flow.ForcedEndingTriggered);
             Assert.IsFalse(log.Any(t => t.Reason == TransitionReason.HardCap));
         }

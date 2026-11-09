@@ -97,19 +97,20 @@ namespace FiveRivers.DebugTools
                 var body = tank.transform.GetChild(0);
                 tank.OnRocketHit(body.position, body.position - body.right * 40f);
                 tank.OnRocketHit(body.position, body.position - body.right * 40f);
-                Check(run, "tank stopped -> dawn", flow.Section == FlowSection.Dawn);
+                Check(run, flow.IsExpanded ? "tank stopped -> hill assault" : "tank stopped -> dawn",
+                    flow.Section == (flow.IsExpanded ? FlowSection.HillAssault : FlowSection.Dawn));
                 double endingStart = flow.RunTime;
                 if (flow.IsExpanded)
                 {
                     yield return null;
-                    flow.ReportGoalMet(FlowSection.Dawn);
-                    Check(run, "reached hill assault", flow.Section == FlowSection.HillAssault);
-                    yield return null;
                     flow.ReportGoalMet(FlowSection.HillAssault);
+                    Check(run, "hill captured -> dawn", flow.Section == FlowSection.Dawn);
+                    yield return null;
+                    flow.ReportGoalMet(FlowSection.Dawn);
                     Check(run, "reached result", flow.Section == FlowSection.Result);
                     yield return null;
                     flow.ReportGoalMet(FlowSection.Result);
-                    Log("Simulated Tae-seok recognition, hill capture, and letter acknowledgement.");
+                    Log("Simulated hill capture, Tae-seok's arrival at dawn, and letter acknowledgement.");
                 }
                 else
                 {

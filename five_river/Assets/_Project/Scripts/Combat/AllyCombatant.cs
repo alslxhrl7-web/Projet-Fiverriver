@@ -213,12 +213,16 @@ namespace FiveRivers.Combat
         void LateUpdate()
         {
             if (director.Flow.Paused) return;
-            // Both palms come from the actual crouch/fire clip, including its recoil.
-            if (engaged && (suppressing || target != null && target.Alive && !target.Retreating))
+            // Both palms come from the actual crouch/fire clip, including its recoil. While he kneels to fire the rifle
+            // stays shouldered even on the frame a target is lost (it used to drop into the standing carry).
+            if (engaged)
                 riflePose.Apply(AimPoint(), 0.022f * Mathf.Exp(-(Time.time - recoilAt) * 24f));
             else if (rightHand != null && leftHand != null && weapon != null)
             {
-                if (!riflePose.TryApplyCarry())
+                var section = director.Flow.Section;
+                bool portArms = director.Flow.IsExpanded && (section == FlowSection.HillAssault || section == FlowSection.Dawn)
+                    && riflePose.ApplyPortArms();
+                if (!portArms && !riflePose.TryApplyCarry())
                 {
                     var forward = leftHand.position - rightHand.position;
                     if (forward.sqrMagnitude > 0.001f)

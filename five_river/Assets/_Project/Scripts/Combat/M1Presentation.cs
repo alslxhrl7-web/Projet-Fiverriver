@@ -314,6 +314,45 @@ namespace FiveRivers.Combat
         void ApplyAuthoredFingers(float p)
         {
             for(int i=0;i<motionBones.Length;i++)motionBones[i].localRotation=reloadMotion.SampleBone(i,p);
+            RelaxIndex(p);
+        }
+
+        // Once the clip is home the authored index stays almost straight (knuckle 13° against the middle finger's 74°)
+        // and reads as pointing; curl it with the other fingers while the hand rests over the receiver.
+        static readonly float[] IndexRelaxCurl={28f,16f,18f};
+        void RelaxIndex(float p)
+        {
+            float w=Window(p,.64f,.70f,.84f,.92f);
+            if(w<=0f)return;
+            int index=System.Array.IndexOf(reloadMotion.bones,"finger2-1.R");
+            int middle=System.Array.IndexOf(reloadMotion.bones,"finger3-1.R");
+            int middlePalm=System.Array.IndexOf(reloadMotion.bones,"metacarpal2.R");
+            if(index<0||middle<0||middlePalm<0||index+2>=motionBones.Length)return;
+            // flexion axis taken from the bent middle finger, which runs alongside the index
+            var knuckle=motionBones[middle];var palmDir=knuckle.position-motionBones[middlePalm].position;
+            var axis=Vector3.Cross(palmDir,motionBones[middle+1].position-knuckle.position);
+            if(axis.sqrMagnitude<1e-10f)return;
+            axis.Normalize();
+            for(int j=0;j<3;j++)
+            {
+                var bone=motionBones[index+j];
+                bone.rotation=Quaternion.AngleAxis(IndexRelaxCurl[j]*w,axis)*bone.rotation;
+            }
+            RelaxThumb(w);
+        }
+
+        // In the same phase the authored thumb stands up off the back of the hand, 70 mm from the index knuckle;
+        // bring it in beside the curled index so the hand rests as one relaxed shape.
+        const float ThumbRelaxPull=.6f;
+        void RelaxThumb(float w)
+        {
+            int thumb=System.Array.IndexOf(reloadMotion.bones,"finger1-1.R");
+            int index=System.Array.IndexOf(reloadMotion.bones,"finger2-2.R");
+            if(thumb<0||index<0||thumb+2>=motionBones.Length)return;
+            var root=motionBones[thumb];var last=motionBones[thumb+2];
+            var tip=last.position+(last.position-motionBones[thumb+1].position).normalized*.03f;
+            var turn=Quaternion.FromToRotation(tip-root.position,motionBones[index].position-root.position);
+            root.rotation=Quaternion.Slerp(Quaternion.identity,turn,ThumbRelaxPull*w)*root.rotation;
         }
 
         void PlaceReloadHandAndClip(float p)

@@ -21,7 +21,9 @@ namespace FiveRivers.Narrative
         [SerializeField] Transform truckArrivalStart;
         [SerializeField] Transform truckArrivalStop;
         DawnTruckSequence truckSequence;
-        public Transform TaeSeok => truckSequence != null ? truckSequence.JoinedLead : walkers.Count > 0 ? walkers[0] : null;
+        // 확장 흐름: 윤태석은 고지 정상 아래 비탈에서 따로 올라온다 (SpawnClimber). 트럭 인원은 참호에 남는다.
+        Transform climber;
+        public Transform TaeSeok => director.Flow.IsExpanded ? climber : truckSequence != null ? truckSequence.JoinedLead : walkers.Count > 0 ? walkers[0] : null;
         [SerializeField] FiveRivers.Data.GameText.Line arrivalNarration = new FiveRivers.Data.GameText.Line
         {
             text = "동이 틀 무렵, 학도병들이 보충 인원으로 참호에 합류했다.",
@@ -105,7 +107,8 @@ namespace FiveRivers.Narrative
             {
                 float duration = Mathf.Max(1f, director.Config.dawnDuration);
                 if (flow.Section == FlowSection.Result) blend = 1f;
-                else if (flow.Section == FlowSection.HillAssault) blend = Mathf.MoveTowards(blend, 1f, Time.deltaTime / duration);
+                // 확장 흐름은 능선 탈환 중에 동이 트기 시작해 정상의 새벽까지 이어진다
+                else if (flow.Section == FlowSection.HillAssault || flow.IsExpanded) blend = Mathf.MoveTowards(blend, 1f, Time.deltaTime / duration);
                 else blend = Mathf.Clamp01((float)flow.SectionTime / duration);
                 Apply();
             }
@@ -188,6 +191,19 @@ namespace FiveRivers.Narrative
             }
         }
 
+        // 정상 아래 비탈에서 올라오는 윤태석. 걷기는 HillAssaultDirector가 맡는다.
+        public Transform SpawnClimber(Vector3 position, Quaternion rotation)
+        {
+            if (climber != null) Destroy(climber.gameObject);
+            if (reinforcementPrefab == null) return null;
+            Ground(ref position);
+            climber = Instantiate(reinforcementPrefab, position, rotation, transform).transform;
+            climber.name = "학도병 윤태석";
+            var animator = climber.GetComponentInChildren<Animator>();
+            if (animator != null) animator.applyRootMotion = false;
+            return climber;
+        }
+
         void OnReinforcementsArrived()
         {
             var subtitles = FindFirstObjectByType<FiveRivers.UI.SubtitleDisplay>();
@@ -210,6 +226,8 @@ namespace FiveRivers.Narrative
 
         void ClearWalkers()
         {
+            if (climber != null) Destroy(climber.gameObject);
+            climber = null;
             if (truckSequence != null)
             {
                 truckSequence.Arrived -= OnReinforcementsArrived;

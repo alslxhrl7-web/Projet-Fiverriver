@@ -18,6 +18,11 @@ namespace FiveRivers.Narrative
         const float WalkClipSpeed = 1.3f, RunClipSpeed = 3.4f;
         static readonly Vector3[] Slots = { new Vector3(-3.5f, 0f, -3f), new Vector3(3.5f, 0f, -3.5f), new Vector3(0f, 0f, -6f), new Vector3(-6f, 0f, -6.5f) };
         static readonly int SpeedId = Animator.StringToHash("Speed");
+        // Going over the top: the trench faces +Z (PlayerController.frontLineZ). Each man first scrambles straight
+        // over the front sandbags to just beyond them, then joins his slot. There is no vault clip, so the walk is
+        // kept and the body follows the sandbag tops with an eased rise and drop.
+        static readonly Vector3 TrenchFront = Vector3.forward;
+        const float WallSearch = 6f, ClearBeyondWall = 2.2f, ClimbSpeed = 1.6f, ClimbRise = 3f, LeadAhead = 1.5f;
 
         sealed class Follower
         {
@@ -33,6 +38,8 @@ namespace FiveRivers.Narrative
             public bool walking;
             public Vector3 target;
             public bool running;
+            public Vector3? climbTo;
+            public float outsideLine = float.NegativeInfinity; // front-of-trench line he climbed out to
         }
 
         readonly List<Follower> followers = new List<Follower>();
@@ -61,6 +68,7 @@ namespace FiveRivers.Narrative
                     homeRotation = ally.transform.rotation,
                     slot = Slots[i % Slots.Length],
                     nextRepath = Time.time + 0.4f * i, // stagger: they climb out one after another
+                    climbTo = OverTheTop(ally.transform),
                 });
                 i++;
             }
@@ -77,10 +85,25 @@ namespace FiveRivers.Narrative
             followers.Clear();
         }
 
+        // The crest is held through the dawn arrival: everyone stops where he is, facing the player,
+        // and is only sent home by End() when the episode closes.
+        public void Hold(Vector3 player)
+        {
+            foreach (var f in followers)
+            {
+                if (f.body == null) continue;
+                Stop(f);
+                var toPlayer = player - f.body.position;
+                toPlayer.y = 0f;
+                if (toPlayer.sqrMagnitude > .01f) f.body.rotation = Quaternion.LookRotation(toPlayer);
+            }
+        }
+
         // forward: direction the assault is heading (player -> current objective)
         public void Tick(Vector3 player, Vector3 forward)
         {
             forward.y = 0f;
+            var objective = player + forward;
             // standing on the objective gives no direction: keep the last heading so nobody steps in front
             if (forward.sqrMagnitude < 9f) forward = lastForward;
             else lastForward = forward.normalized;
@@ -88,7 +111,16 @@ namespace FiveRivers.Narrative
             foreach (var f in followers)
             {
                 if (f.body == null || !f.body.gameObject.activeInHierarchy) continue;
-                var target = player + facing * f.slot;
+                if (f.climbTo.HasValue)
+                {
+                    if (Time.time >= f.nextRepath) Climb(f);
+                    continue;
+                }
+                // Men who went over the top lead while the player is still in the trench: they spread out around the
+                // current objective instead of waiting behind him (a slot behind him would be back in the trench).
+                // Once he is out they fall in behind him as he passes.
+                bool playerInTrench = Vector3.Dot(player, TrenchFront) < f.outsideLine - ClearBeyondWall;
+                var target = playerInTrench ? objective + facing * new Vector3(f.slot.x, 0f, LeadAhead) : player + facing * f.slot;
                 f.target = target;
                 if (Time.time >= f.nextRepath)
                 {
@@ -106,6 +138,73 @@ namespace FiveRivers.Narrative
             }
             Separate();
         }
+
+        // The first point beyond the front wall in front of him, or null when no wall is close (already outside).
+        static Vector3? OverTheTop(Transform body)
+        {
+            int n = Physics.RaycastNonAlloc(body.position + Vector3.up * .5f, TrenchFront, hits, WallSearch, ~(1 << 2), QueryTriggerInteraction.Ignore);
+            float nearest = float.MaxValue;
+            for (int i = 0; i < n; i++)
+            {
+                var c = hits[i].collider;
+                if (IsPerson(c, body) || hits[i].distance >= nearest) continue;
+                nearest = hits[i].distance;
+            }
+            if (nearest == float.MaxValue) return null;
+            // Past the wall's far face: probe back from beyond it so a thick wall is cleared completely.
+            var beyond = body.position + TrenchFront * (nearest + WallSearch);
+            float far = nearest;
+            n = Physics.RaycastNonAlloc(beyond + Vector3.up * .5f, -TrenchFront, hits, WallSearch, ~(1 << 2), QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++)
+                if (!IsPerson(hits[i].collider, body)) far = Mathf.Max(far, nearest + WallSearch - hits[i].distance);
+            return body.position + TrenchFront * (far + ClearBeyondWall);
+        }
+
+        void Climb(Follower f)
+        {
+            var to = f.climbTo.Value;
+            var pos = f.body.position;
+            var flat = new Vector3(to.x - pos.x, 0f, to.z - pos.z);
+            float distance = flat.magnitude;
+            if (distance < .05f)
+            {
+                f.outsideLine = Vector3.Dot(to, TrenchFront);
+                f.climbTo = null;
+                f.nextRepath = 0f; // plan the way to his slot on the next tick
+                return;
+            }
+            if (!f.walking)
+            {
+                f.walking = true;
+                f.combat.Advancing = true;
+                f.animator.CrossFade("Walk_Tired", 0.2f);
+            }
+            float move = ClimbSpeed * Time.deltaTime;
+            var next = distance <= move ? new Vector3(to.x, pos.y, to.z) : pos + flat / distance * move;
+            next.y = Mathf.MoveTowards(pos.y, Highest(next, f.body), ClimbRise * Time.deltaTime);
+            f.body.position = next;
+            f.body.rotation = Quaternion.RotateTowards(f.body.rotation, Quaternion.LookRotation(TrenchFront), 300f * Time.deltaTime);
+            f.animator.SetFloat(SpeedId, ClimbSpeed);
+            f.animator.speed = Mathf.Clamp(ClimbSpeed / WalkClipSpeed, 0.8f, 1.6f);
+        }
+
+        // Top surface under him (sandbag tops included) for the scramble over the wall.
+        static float Highest(Vector3 p, Transform self)
+        {
+            int n = Physics.RaycastNonAlloc(p + Vector3.up * 2.5f, Vector3.down, hits, 5f, ~(1 << 2), QueryTriggerInteraction.Ignore);
+            float best = p.y;
+            bool found = false;
+            for (int i = 0; i < n; i++)
+            {
+                if (IsPerson(hits[i].collider, self)) continue;
+                if (!found || hits[i].point.y > best) best = hits[i].point.y;
+                found = true;
+            }
+            return best;
+        }
+
+        static bool IsPerson(Collider c, Transform self) => c.transform.IsChildOf(self) || c.GetComponentInParent<CharacterController>() != null
+            || c.GetComponentInParent<AllyCombatant>() != null || c.GetComponentInParent<EnemyAgent>() != null || c.attachedRigidbody != null;
 
         // Two slots can resolve to the same reachable spot (e.g. both off the walkable area): keep men 0.9 m apart.
         const float Personal = 0.9f;

@@ -36,6 +36,8 @@ namespace FiveRivers.Core
         public FlowSection Section { get; private set; } = FlowSection.Title;
         public bool IsExpanded => !config.legacyExhibitMode;
         FlowSection AfterAssault => IsExpanded ? FlowSection.Regroup : FlowSection.Silence;
+        // 확장 흐름은 전차 뒤 능선 탈환 → 새벽 보충병 합류 → 결말 (결정 2026-11-09, GDD 머리말)
+        FlowSection AfterTank => IsExpanded ? FlowSection.HillAssault : FlowSection.Dawn;
         public bool IsRunning => Section != FlowSection.Title;
         public double RunTime => clock.Elapsed;
         public double SectionTime => clock.Elapsed - sectionStart;
@@ -130,14 +132,14 @@ namespace FiveRivers.Core
                 case FlowSection.Assault: Enter(AfterAssault, TransitionReason.GoalMet); break;
                 case FlowSection.Regroup: Enter(FlowSection.WestAssault, TransitionReason.GoalMet); break;
                 case FlowSection.WestAssault: Enter(FlowSection.Silence, TransitionReason.GoalMet); break;
-                case FlowSection.Dawn when IsExpanded: Enter(FlowSection.HillAssault, TransitionReason.GoalMet); break;
-                case FlowSection.HillAssault: Enter(FlowSection.Result, TransitionReason.GoalMet); break;
+                case FlowSection.HillAssault: Enter(FlowSection.Dawn, TransitionReason.GoalMet); break;
+                case FlowSection.Dawn when IsExpanded: Enter(FlowSection.Result, TransitionReason.GoalMet); break;
                 case FlowSection.Result when IsExpanded: Enter(FlowSection.Title, TransitionReason.GoalMet); break;
                 case FlowSection.Silence:
                     if (silenceGoalAt < 0) silenceGoalAt = clock.Elapsed;
                     AdvanceTo(clock.Elapsed);
                     break;
-                case FlowSection.Tank: Enter(FlowSection.Dawn, TransitionReason.GoalMet); break;
+                case FlowSection.Tank: Enter(AfterTank, TransitionReason.GoalMet); break;
             }
         }
 
@@ -189,8 +191,8 @@ namespace FiveRivers.Core
                 case FlowSection.Silence: return regroupStart;
                 case FlowSection.Tank: return tankStart;
                 case FlowSection.AllySupport: return tankStart + config.s5Cap;
-                case FlowSection.Dawn: return dawnStart;
-                case FlowSection.HillAssault:
+                case FlowSection.Dawn:
+                case FlowSection.HillAssault: return dawnStart;
                 case FlowSection.Result: return dawnStart + config.dawnDuration;
                 default: return 0;
             }
@@ -345,18 +347,18 @@ namespace FiveRivers.Core
                     EnemiesRetreatRequested?.Invoke();
                     Enter(FlowSection.Silence, TransitionReason.SectionCap);
                     break;
-                case FlowSection.Dawn when IsExpanded:
-                    Enter(FlowSection.HillAssault, TransitionReason.SectionCap);
-                    break;
                 case FlowSection.HillAssault:
                     EnemiesRetreatRequested?.Invoke();
+                    Enter(FlowSection.Dawn, TransitionReason.SectionCap);
+                    break;
+                case FlowSection.Dawn when IsExpanded:
                     Enter(FlowSection.Result, TransitionReason.SectionCap);
                     break;
                 case FlowSection.Result when IsExpanded:
                     Enter(FlowSection.Title, TransitionReason.SectionCap);
                     break;
                 case FlowSection.AllySupport:
-                    Enter(FlowSection.Dawn, TransitionReason.Timer);
+                    Enter(AfterTank, TransitionReason.Timer);
                     break;
                 case FlowSection.Dawn:
                     Enter(FlowSection.Result, TransitionReason.Timer);

@@ -178,13 +178,27 @@ namespace FiveRivers.Combat
                 return true;
             }
             if (!fit.correctCarryPose) return false;
+            ApplyCarryContacts();
+            return true;
+        }
+
+        // Ridge assault and the dawn on the crest: every rifleman walks and waits at port arms with Park's carry
+        // contacts. Otherwise the plain soldiers' rifles hang between the hands of an unarmed walk/idle clip.
+        public bool ApplyPortArms()
+        {
+            if (fit == null || !fit.isActiveAndEnabled) return false;
+            ApplyCarryContacts();
+            return true;
+        }
+
+        void ApplyCarryContacts()
+        {
             weapon.SetPositionAndRotation(root.TransformPoint(fit.carryPosition), root.rotation * Quaternion.Euler(fit.carryEuler));
             var rightRotation = Quaternion.LookRotation(weapon.TransformDirection(new Vector3(0f, .35f, 1f)), -weapon.right) * Quaternion.Inverse(rightPalmFrame);
             Solve(rightUpper, rightFore, rightHand, weapon.TransformPoint(new Vector3(.03f, -.065f, -.19f)), rightRotation, root.TransformDirection(new Vector3(.4f, -.4f, -.1f)), fit, true);
             Solve(leftUpper, leftFore, leftHand, weapon.TransformPoint(fit.supportWristGrip), SupportRotation(fit.supportPalmDirection), root.TransformDirection(new Vector3(-.3f, -.5f, .05f)), fit, true);
             Grip(leftFingers, leftThumb, leftIndex, leftLittle, false);
             Grip(rightFingers, rightThumb, rightIndex, rightLittle, true);
-            return true;
         }
 
         void ApplyStandingReady()
