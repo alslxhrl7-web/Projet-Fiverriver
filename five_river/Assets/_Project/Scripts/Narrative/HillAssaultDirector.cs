@@ -136,7 +136,7 @@ namespace FiveRivers.Narrative
             if (!started)
             {
                 started = true;
-                allies.Begin();
+                allies.Begin(ExitPoint);
                 player.SetHillExit(ExitPoint.x);
                 subtitles.Say(copy.parkDeparts);
             }
@@ -203,6 +203,7 @@ namespace FiveRivers.Narrative
                 arrivalStarted = true;
                 allies.Hold(player.transform.position);
             }
+            allies.Settle();
             switch (arrival)
             {
                 case Arrival.Waiting:
