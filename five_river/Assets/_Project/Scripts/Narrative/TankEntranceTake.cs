@@ -43,6 +43,19 @@ namespace FiveRivers.Narrative
 
         public float Ground(Vector3 p) => terrain != null ? terrain.SampleHeight(p) + terrain.transform.position.y : p.y;
         public Vector3 OnGround(Vector3 p, float above = 0f) => new Vector3(p.x, Ground(p) + above, p.z);
+
+        // True when the ground does not rise between the two points (walls and trees are not counted). The tank's
+        // road runs behind a spur for most of its length, so a take has to ask before it frames the tank from the trench.
+        public bool Clear(Vector3 from, Vector3 to)
+        {
+            int steps = Mathf.Max(2, Mathf.CeilToInt(Vector3.Distance(from, to)));
+            for (int i = 1; i < steps; i++)
+            {
+                var p = Vector3.Lerp(from, to, i / (float)steps);
+                if (p.y < Ground(p) + 0.2f) return false;
+            }
+            return true;
+        }
     }
 
     // A tank entrance sequence: from the tank's first appearance until the player is given the fight.

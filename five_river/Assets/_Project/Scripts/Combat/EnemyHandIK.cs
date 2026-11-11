@@ -12,11 +12,18 @@ namespace FiveRivers.Combat
     public sealed class EnemyHandIK : MonoBehaviour
     {
         public static float Weight = 0.85f, Below = 0.03f;
-        // Running: where the support wrist sits from the stock axis (rifle space: left of it and below), how far
-        // ahead of the grip the support hand holds, and how far the trigger palm may be turned from the clip's
-        // own pose so the wrist is never wrung round.
-        public static Vector3 SupportWrist = new Vector3(-0.05f, -0.03f, 0f);
+        // Running: where the support wrist sits from the middle of the fore-end wood (rifle space: left of it and
+        // below, so the wood lies across the palm), how far ahead of the grip the support hand holds, and how far
+        // the trigger palm may be turned from the clip's own pose so the wrist is never wrung round.
+        public static Vector3 SupportWrist = new Vector3(-0.09f, -0.047f, 0f);
         public static float SupportAhead = 0.36f, MaxTriggerTurn = 75f;
+        // The stock axis runs through the middle of the whole mesh, and the butt drops: at the fore-end the wood
+        // itself is this far above that axis (2026-11-11, measured on the mesh: the wood there spans 0 to 5.5 cm
+        // above the axis line the support wrist used to be hung 3 cm under, which left the palm 6 cm off it).
+        public static float ForeEndAbove = 0.061f;
+        // How far each joint of the support hand's fingers bends (knuckle, middle, tip; degrees): up the far side
+        // of the wood and over the top of it. The trigger hand keeps the shallower curl of a hand on the stock wrist.
+        public static Vector3 SupportCurl = new Vector3(75f, 70f, 35f);
         Animator animator;
         Transform rifle;
         Vector3 axisLocalStart, axisLocalEnd;
@@ -90,7 +97,7 @@ namespace FiveRivers.Combat
             var a = rifle.TransformPoint(axisLocalStart);
             var along = (rifle.TransformPoint(axisLocalEnd) - a).normalized;
             // the wrist goes under and to the left of the wood, so the palm (not the wrist bone) lies under it
-            var wrist = a + along * SupportAhead + rifle.TransformDirection(SupportWrist);
+            var wrist = a + along * SupportAhead + rifle.up * ForeEndAbove + rifle.TransformDirection(SupportWrist);
             Reach(leftUpper, leftFore, leftHand, Vector3.Lerp(leftHand.position, wrist, weight),
                 animator.transform.TransformDirection(new Vector3(-0.4f, -0.8f, 0.1f)));
             // trigger hand: palm against the right of the stock wrist, fingers along the wood and slightly up
@@ -126,7 +133,8 @@ namespace FiveRivers.Combat
         void Close(Transform[][] fingers, Transform index, Transform little, bool triggerHand, float weight)
         {
             var axis = (index.position - little.position).normalized;
-            var stockA = rifle.TransformPoint(axisLocalStart);
+            // the support hand closes round the fore-end wood, the trigger hand round the stock wrist
+            var stockA = rifle.TransformPoint(axisLocalStart) + (triggerHand ? Vector3.zero : rifle.up * ForeEndAbove);
             var stockDirection = rifle.forward;
             for (int finger = 0; finger < fingers.Length; finger++)
             {
@@ -139,9 +147,10 @@ namespace FiveRivers.Combat
                 var inward = onAxis - knuckle;
                 float sign = Vector3.Dot(Vector3.Cross(axis, chain[1].position - knuckle), inward) >= 0f ? 1f : -1f;
                 bool triggerFinger = triggerHand && finger == 0;
-                chain[0].rotation = Quaternion.AngleAxis(sign * (triggerFinger ? 12f : 32f), axis) * chain[0].rotation;
-                chain[1].rotation = Quaternion.AngleAxis(sign * (triggerFinger ? 18f : 58f), axis) * chain[1].rotation;
-                chain[2].rotation = Quaternion.AngleAxis(sign * (triggerFinger ? 8f : 24f), axis) * chain[2].rotation;
+                var curl = triggerFinger ? new Vector3(12f, 18f, 8f) : triggerHand ? new Vector3(32f, 58f, 24f) : SupportCurl;
+                chain[0].rotation = Quaternion.AngleAxis(sign * curl.x, axis) * chain[0].rotation;
+                chain[1].rotation = Quaternion.AngleAxis(sign * curl.y, axis) * chain[1].rotation;
+                chain[2].rotation = Quaternion.AngleAxis(sign * curl.z, axis) * chain[2].rotation;
                 if (weight >= 1f) continue;
                 // easing in and out of the run: part of the way from the clip's own fingers
                 chain[0].localRotation = Quaternion.Slerp(clip0, chain[0].localRotation, weight);

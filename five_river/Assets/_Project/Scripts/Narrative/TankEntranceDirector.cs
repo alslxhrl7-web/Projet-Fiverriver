@@ -34,6 +34,8 @@ namespace FiveRivers.Narrative
         Hud hud;
         Camera playerCamera, sequenceCamera;
         Renderer[] playerRenderers;
+        PlayerHealth playerHealth;
+        bool invulnerableBefore;
         CanvasGroup bars;
         TankEntranceTake take;
         float time, clockBefore;
@@ -177,6 +179,13 @@ namespace FiveRivers.Narrative
             clockBefore = director.ClockScale;
             director.ClockScale = 0f; // the sequence does not eat into the attempt time
             if (hud != null) hud.Cinematic = true;
+            // nobody can hurt a player who cannot move or shoot back
+            playerHealth = player.GetComponent<PlayerHealth>();
+            if (playerHealth != null)
+            {
+                invulnerableBefore = playerHealth.Invulnerable;
+                playerHealth.Invulnerable = true;
+            }
             objective.Hide();
             // the first-person arms and rifle are not part of the staged shots
             playerRenderers = player.GetComponentsInChildren<Renderer>(false);
@@ -212,6 +221,7 @@ namespace FiveRivers.Narrative
             director.InputGate.Unblock(this);
             director.ClockScale = clockBefore;
             if (hud != null) hud.Cinematic = false;
+            if (playerHealth != null) playerHealth.Invulnerable = invulnerableBefore;
             if (playerRenderers != null) foreach (var r in playerRenderers) if (r != null) r.forceRenderingOff = false;
             if (sequenceCamera != null) sequenceCamera.enabled = false;
             if (playerCamera != null) playerCamera.enabled = true;
