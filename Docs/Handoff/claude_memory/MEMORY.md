@@ -1,0 +1,13 @@
+- [Auto-check long tasks](auto-check-long-tasks.md) — poll Varco/Blender jobs and notify on completion without being asked
+- [Five Rivers weapon assets handoff](fiveriver-weapon-assets-handoff.md) — M1/Mosin final asset locations (repo, Google Drive), read HANDOFF_CLAUDE_CODE.md first
+- [First-person hands viewmodel](fiveriver-hands-viewmodel.md) — read FiveRivers_Hands_HANDOFF.md before editing hands/M1 viewmodel, log changes there
+- [Fix before reporting](fix-before-reporting.md) — fix found problems first, then report; always log changes
+- [Finger joints first](finger-joints-first.md) — on any hand fix, close-up and measure finger joints before reporting
+- [Build only when told](build-only-when-told.md) — no final build, FBX export or Unity update unless the user asks
+- [Fix until nothing left](fix-until-nothing-left.md) — keep fixing leftovers in previews before reporting
+- [Fix only what is bad](fix-only-what-is-bad.md) — change only the wrong part, leave what already looks fine
+- [Dabudong map project](dabudong-map-project.md) — Blender environment map: files, rebuild steps, state, no-notify rule
+- [Fiveriver repo at C-pf](fiveriver-otherpc-continue-20261106.md) — work in C:\pf (personal repo) since 11-09; C:\sk is old; tank take choice on hold
+- [Korean everywhere](korean-everywhere.md) — all user-facing text incl. next-step box questions/buttons in Korean
+- [Unity sound on](unity-sound-on.md) — keep audio ON in Play checks (user overrode the silent rule)
+- [Sourcetree for Git](use-sourcetree.md) — user uses Sourcetree on Projet-Fiverriver; explain Git steps as Sourcetree clicks
