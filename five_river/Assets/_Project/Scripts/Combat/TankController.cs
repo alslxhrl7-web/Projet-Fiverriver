@@ -81,6 +81,8 @@ namespace FiveRivers.Combat
             if (gun != null) gunRest = gun.localRotation;
             turretBasis = Quaternion.Inverse(body.rotation) * turret.rotation;
             turretRest = turret.localRotation;
+            // wheels turn and the track belts run with the distance the hull travels (TankRunningGear)
+            body.gameObject.AddComponent<TankRunningGear>().Build(body);
             Hide();
         }
 

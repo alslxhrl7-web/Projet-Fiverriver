@@ -60,7 +60,7 @@ namespace FiveRivers.Narrative
 
     // A tank entrance sequence: from the tank's first appearance until the player is given the fight.
     // Two were made on 2026-11-10 to compare: one written in code (TankEntranceFableTake) and one authored in
-    // Blender and baked (TankEntranceBakedTake).
+    // Blender and baked (TankEntranceBakedTake). A third (2026-11-12, TankEntranceMixedTake) combines their best shots.
     public abstract class TankEntranceTake
     {
         public abstract string Name { get; }

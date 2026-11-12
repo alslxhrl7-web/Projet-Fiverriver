@@ -18,7 +18,7 @@ namespace FiveRivers.Narrative
     // Added at run time by NarrativeDirector, like HillAssaultDirector by DawnDirector.
     public sealed class TankEntranceDirector : MonoBehaviour, IDebugPanel
     {
-        public const int None = 0, Fable = 1, Blender = 2;
+        public const int None = 0, Fable = 1, Blender = 2, Mixed = 3;
         // Debug: play this take at the next tank entry whatever TankConfig says, once (-1 = follow TankConfig).
         public static int ForceTake = -1;
         const float HandBack = 1.3f, BarFade = 0.4f, BarHeight = 0.105f, SkipAfter = 0.6f;
@@ -157,7 +157,7 @@ namespace FiveRivers.Narrative
                 mound = points.moundTop.position,
                 terrain = Terrain.activeTerrain,
             };
-            take = which == Blender ? new TankEntranceBakedTake() : (TankEntranceTake)new TankEntranceFableTake();
+            take = which == Blender ? new TankEntranceBakedTake() : which == Mixed ? new TankEntranceMixedTake() : (TankEntranceTake)new TankEntranceFableTake();
             if (!take.Begin(context))
             {
                 Debug.LogWarning("[TankEntrance] take " + take.Name + " cannot play (data missing): the section starts as usual.");
@@ -290,10 +290,11 @@ namespace FiveRivers.Narrative
         {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             GUILayout.Label(Playing ? $"재생 중: {take.Name}판 {time:0.0}/{take.Duration:0.0}초 (Space · Enter 건너뛰기)"
-                : $"재생 안 함 · 기본값(TankConfig.entranceTake) {tank.EntranceTake} (0 없음 · 1 Fable · 2 Blender)");
+                : $"재생 안 함 · 기본값(TankConfig.entranceTake) {tank.EntranceTake} (0 없음 · 1 Fable · 2 Blender · 3 합본)");
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Fable판 보기")) Preview(Fable);
             if (GUILayout.Button("Blender판 보기")) Preview(Blender);
+            if (GUILayout.Button("합본 보기")) Preview(Mixed);
             GUILayout.EndHorizontal();
 #endif
         }

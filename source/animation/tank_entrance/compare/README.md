@@ -19,3 +19,13 @@ Fable판(코드로 계산한 고정 카메라 8컷)과 Blender판(Blender 키프
 
 ## 게임에서 직접 보기
 플레이 → F1 디버그 창 → "전차 등장 연출" → "Fable판 보기" / "Blender판 보기" (Space · Enter 건너뛰기). 고르면 `five_river/Assets/_Project/Data/TankConfig.asset`의 `entranceTake`를 1(Fable) 또는 2(Blender)로.
+
+## 합본 (2026-11-12)
+두 판의 좋은 컷을 섞고 카메라 흔들림을 넣은 세 번째 판(`TankEntranceMixedTake`, 디버그 창 "합본 보기", `entranceTake = 3`). 바퀴 · 궤도가 굴러가는 것(`TankRunningGear`)이 보이도록 **매 프레임(30fps)** 저장함 — 15fps로 뽑으면 바퀴살이 멈춘 것처럼 보임.
+```
+python unity_run.py "cmd:editor.playmode start" sleep8 jump_silence.cs sleep6 rec_mixed.cs     # 약 5분, state.cs로 끝 확인
+python compose_mixed.py     # 컷 시각은 파일 위쪽 SHOTS · EVENTS (전차가 보이는 순간이 바뀌면 고칠 것)
+blender -b --python to_mp4.py -- C:/sk_assets/capture/compare/out_mixed  <전차연출_합본.mp4> 30 1920 1080
+blender -b --python to_mp4.py -- C:/sk_assets/capture/compare/out_wheels <전차연출_합본_바퀴확대.mp4> 30 1920 1080
+```
+결과물(영상 2개 · 사진 표 2장)은 용량 때문에 저장소에 넣지 않고 `Documents/poject/Fiveriver/전차연출_비교/`에 둠.
