@@ -60,6 +60,7 @@ namespace FiveRivers.Combat
         float nextAllyBlast;
         int allyBlastsLeft;
         float approachElapsed;
+        TankRunningGear runningGear;
 
         public int SideHits { get; private set; }
         public bool IsStopped => state == State.Stopped;
@@ -82,8 +83,16 @@ namespace FiveRivers.Combat
             turretBasis = Quaternion.Inverse(body.rotation) * turret.rotation;
             turretRest = turret.localRotation;
             // wheels turn and the track belts run with the distance the hull travels (TankRunningGear)
-            body.gameObject.AddComponent<TankRunningGear>().Build(body);
+            runningGear = body.gameObject.AddComponent<TankRunningGear>();
+            runningGear.Build(body);
             Hide();
+        }
+
+        // body는 씬에 꺼진 채 저장되어 있어, 전차가 한 번도 나오지 않으면 TankRunningGear.OnDestroy가 불리지 않는다 (2026-11-13)
+        void OnDestroy()
+        {
+            // 같은 장면 정리에서 body가 먼저 파괴돼도 관리 객체는 남아 있으므로 Unity null 비교를 쓰지 않는다
+            if (!(runningGear is null)) runningGear.Release();
         }
 
         void Start()
