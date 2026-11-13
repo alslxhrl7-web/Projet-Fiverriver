@@ -5,6 +5,7 @@ using FiveRivers.DebugTools;
 using FiveRivers.UI;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.UI;
 
@@ -41,6 +42,8 @@ namespace FiveRivers.Narrative
         float time, clockBefore;
         int nextCue;
         bool pending, lineSaid;
+        bool pausedLastFrame;        // Enter that closes the pause menu must not also skip the take
+        bool[] renderersHiddenBefore;
 
         public bool Playing { get; private set; }
         public float Elapsed => time;
@@ -102,10 +105,23 @@ namespace FiveRivers.Narrative
                 pending = false;
                 Begin();
             }
-            if (!Playing || director.Flow.Paused) return;
+            if (!Playing) return;
+            if (director.Flow.Paused)
+            {
+                pausedLastFrame = true;
+                return;
+            }
+            bool resumedThisFrame = pausedLastFrame;
+            if (pausedLastFrame)
+            {
+                // closing the pause menu frees the cursor while the gate is still blocked: lock it again (2026-11-13)
+                pausedLastFrame = false;
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
             time += Time.deltaTime;
             var keys = Keyboard.current;
-            if (keys != null && time > SkipAfter && time < take.Duration - HandBack
+            if (keys != null && !resumedThisFrame && time > SkipAfter && time < take.Duration - HandBack
                 && (keys.spaceKey.wasPressedThisFrame || keys.enterKey.wasPressedThisFrame))
                 time = take.Duration - HandBack; // skip straight to the hand-back
             float at = Mathf.Min(time, take.Duration);
@@ -142,6 +158,7 @@ namespace FiveRivers.Narrative
             // the player comes out of it looking up the road the tank is on
             var road = Vector3.Lerp(tank.RouteStart, tank.RouteHold, 0.62f) - player.transform.position;
             road.y = 0f;
+            var facingBefore = player.transform.rotation;
             if (road.sqrMagnitude > 1f) player.transform.rotation = Quaternion.LookRotation(road);
 
             var leader = points.parkSpot != null ? points.parkSpot.position : player.transform.position;
@@ -163,6 +180,7 @@ namespace FiveRivers.Narrative
                 Debug.LogWarning("[TankEntrance] take " + take.Name + " cannot play (data missing): the section starts as usual.");
                 subtitles.Say(copy.tankArrives);
                 take = null;
+                player.transform.rotation = facingBefore; // no sequence: no unexplained turn (2026-11-13)
                 return;
             }
 
@@ -171,6 +189,7 @@ namespace FiveRivers.Narrative
             time = 0f;
             nextCue = 0;
             lineSaid = false;
+            pausedLastFrame = false;
             Playing = true;
             tank.BeginScripted();
             director.InputGate.Block(this);
@@ -188,12 +207,26 @@ namespace FiveRivers.Narrative
             }
             objective.Hide();
             // the first-person arms and rifle are not part of the staged shots
-            playerRenderers = player.GetComponentsInChildren<Renderer>(false);
-            foreach (var r in playerRenderers) r.forceRenderingOff = true;
+            // (inactive ones too: a weapon switch can turn one on mid-take; the flags are put back as they were)
+            playerRenderers = player.GetComponentsInChildren<Renderer>(true);
+            renderersHiddenBefore = new bool[playerRenderers.Length];
+            for (int i = 0; i < playerRenderers.Length; i++)
+            {
+                renderersHiddenBefore[i] = playerRenderers[i].forceRenderingOff;
+                playerRenderers[i].forceRenderingOff = true;
+            }
+            RenderPipelineManager.beginCameraRendering += HidePlayerFromSequence;
             playerCamera.enabled = false;
             sequenceCamera.enabled = true;
             bars.gameObject.SetActive(true);
             bars.alpha = 0f;
+        }
+
+        // WeaponHolder sets the M1 rear aperture's forceRenderingOff every LateUpdate; this runs after it (2026-11-13)
+        void HidePlayerFromSequence(ScriptableRenderContext context, Camera camera)
+        {
+            if (camera != sequenceCamera || playerRenderers == null) return;
+            foreach (var r in playerRenderers) if (r != null) r.forceRenderingOff = true;
         }
 
         void Run(TankEntranceCue cue)
@@ -222,7 +255,11 @@ namespace FiveRivers.Narrative
             director.ClockScale = clockBefore;
             if (hud != null) hud.Cinematic = false;
             if (playerHealth != null) playerHealth.Invulnerable = invulnerableBefore;
-            if (playerRenderers != null) foreach (var r in playerRenderers) if (r != null) r.forceRenderingOff = false;
+            RenderPipelineManager.beginCameraRendering -= HidePlayerFromSequence;
+            if (playerRenderers != null)
+                for (int i = 0; i < playerRenderers.Length; i++)
+                    if (playerRenderers[i] != null) playerRenderers[i].forceRenderingOff = renderersHiddenBefore[i];
+            playerRenderers = null;
             if (sequenceCamera != null) sequenceCamera.enabled = false;
             if (playerCamera != null) playerCamera.enabled = true;
             if (bars != null) bars.gameObject.SetActive(false);
@@ -275,7 +312,9 @@ namespace FiveRivers.Narrative
             holder.SetActive(false);
         }
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
         // Debug: show a take now, from the tank's first appearance.
+        // (DemoFlow.DebugJumpTo exists only in the editor and development builds: a release build failed to compile, 2026-11-13)
         public void Preview(int which)
         {
             ForceTake = which;
@@ -283,6 +322,7 @@ namespace FiveRivers.Narrative
             if (flow.Section == FlowSection.Tank) flow.DebugJumpTo(FlowSection.Silence);
             flow.DebugJumpTo(FlowSection.Tank);
         }
+#endif
 
         public string DebugTitle => "전차 등장 연출";
 
