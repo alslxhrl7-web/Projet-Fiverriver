@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace FiveRivers.Combat
@@ -6,31 +5,20 @@ namespace FiveRivers.Combat
     // Puts the KPA rifleman's hands on the rifle he is carrying. The clips hold the hands for a shorter weapon,
     // so after EnemyAgent lines the Mosin up with the hands the left palm could hover up to 10 cm off it.
     // Lives on the Animator object (OnAnimatorIK is only sent there); EnemyAgent adds it and supplies the rifle.
-    // 2026-11-10: while he runs the hands are also shaped to hold it (Shape, called by EnemyAgent once the rifle
-    // is placed). Seen close, the run clip's trigger hand lay on the receiver with a pointing finger and its
-    // support hand swung open, away from the rifle. The aiming and firing clips grip correctly on their own.
+    //
+    // 2026-11-22: the hands hold it as solved offline (EnemyGrips; source/characters/kpa_hybrid/grip). Until then
+    // every frame searched for a grip from scratch - palm pushed out of the wood, each finger bent until something
+    // touched - which cost up to 2 ms a man and fell apart whenever the hand's shape changed (thumb in the air,
+    // fingers hanging open). Now each frame only blends between the holds of the poses he is between, the arms reach
+    // for the wrists and the finger joints are set.
     public sealed class EnemyHandIK : MonoBehaviour
     {
         public static float Weight = 0.85f, Below = 0.03f;
-        // Running: where the support wrist sits from the middle of the fore-end wood (rifle space: left of it and
-        // below, so the wood lies across the palm), how far ahead of the grip the support hand holds, and how far
-        // the trigger palm may be turned from the clip's own pose so the wrist is never wrung round.
-        public static Vector3 SupportWrist = new Vector3(-0.09f, -0.047f, 0f);
-        public static float SupportAhead = 0.36f, MaxTriggerTurn = 75f;
-        // The stock axis runs through the middle of the whole mesh, and the butt drops: at the fore-end the wood
-        // itself is this far above that axis (2026-11-11, measured on the mesh: the wood there spans 0 to 5.5 cm
-        // above the axis line the support wrist used to be hung 3 cm under, which left the palm 6 cm off it).
-        public static float ForeEndAbove = 0.061f;
-        // How far each joint of the support hand's fingers bends (knuckle, middle, tip; degrees): up the far side
-        // of the wood and over the top of it. The trigger hand keeps the shallower curl of a hand on the stock wrist.
-        public static Vector3 SupportCurl = new Vector3(75f, 70f, 35f);
         Animator animator;
         Transform rifle;
         Vector3 axisLocalStart, axisLocalEnd;
-        Transform leftHand, rightHand, leftUpper, leftFore, leftIndex, leftLittle, rightIndex, rightLittle;
-        Transform[][] leftFingers, rightFingers;
-        Quaternion leftPalmFrame, rightPalmFrame;
-        readonly Dictionary<Transform, Quaternion> fingerRest = new Dictionary<Transform, Quaternion>();
+        Transform leftHand, rightHand, leftUpper, leftFore, rightUpper, rightFore;
+        Transform[] leftJoints, rightJoints;   // thumb, index, middle, ring, little: three each
         public bool Holding { get; set; } = true;
         // where the clip put the left hand this frame, before IK (EnemyAgent aims the rifle from this)
         public Vector3 AnimatedLeftHand { get; private set; }
@@ -47,21 +35,67 @@ namespace FiveRivers.Combat
             rightHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
             leftUpper = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
             leftFore = animator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
-            leftIndex = animator.GetBoneTransform(HumanBodyBones.LeftIndexProximal);
-            leftLittle = animator.GetBoneTransform(HumanBodyBones.LeftLittleProximal);
-            rightIndex = animator.GetBoneTransform(HumanBodyBones.RightIndexProximal);
-            rightLittle = animator.GetBoneTransform(HumanBodyBones.RightLittleProximal);
-            leftFingers = Fingers(true);
-            rightFingers = Fingers(false);
-            leftPalmFrame = PalmFrame(leftHand, leftIndex, leftLittle, true);
-            rightPalmFrame = PalmFrame(rightHand, rightIndex, rightLittle, false);
-            var skeleton = animator.avatar.humanDescription.skeleton;
-            foreach (var chain in leftFingers) CacheRest(chain, skeleton);
-            foreach (var chain in rightFingers) CacheRest(chain, skeleton);
+            rightUpper = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+            rightFore = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+            leftJoints = Joints(HumanBodyBones.LeftThumbProximal);
+            rightJoints = Joints(HumanBodyBones.RightThumbProximal);
         }
+
+        // the enum runs thumb, index, middle, ring, little, proximal to distal
+        Transform[] Joints(HumanBodyBones first)
+        {
+            var found = new Transform[15];
+            for (int i = 0; i < found.Length; i++) found[i] = animator.GetBoneTransform(first + i);
+            return found;
+        }
+
+        // Feet on a slope (2026-11-13, "다리 질질끌면서 내려오는 부분"): the clips lift the feet over flat ground, so
+        // running down the hillside the rear foot (uphill, where the ground stands higher) went through the slope
+        // and seemed to drag. Each foot is moved up or down by how much the ground under it differs from the ground
+        // under the body, and turned a little to lie with the slope. EnemyAgent turns it off when he dies.
+        public bool FeetOnSlope { get; set; }
+        public static float FootTilt = 0.6f, MaxFootShift = 0.45f;
+        public static bool SlopeFeet = true; // off = feet as the clip puts them (debug / comparison)
+        // Set by EnemyAgent: how much of a kneeling state is on, and the ankle height over the sole. Kneeling, the
+        // body is lowered onto the knee, so the planted foot is kept from going down into the ground.
+        public float Kneel { get; set; }
+        public float SoleHeight { get; set; } = 0.08f;
+        Terrain ground;
+
+        void PlaceFeet()
+        {
+            if (ground == null) ground = Terrain.activeTerrain;
+            if (ground == null) return;
+            var root = animator.transform.position;
+            float under = Ground(root);
+            foreach (var goal in new[] { AvatarIKGoal.LeftFoot, AvatarIKGoal.RightFoot })
+            {
+                var p = animator.GetIKPosition(goal);
+                float shift = Mathf.Clamp(Ground(p) - under, -MaxFootShift, MaxFootShift);
+                var placed = p + Vector3.up * shift;
+                if (Kneel > 0f) placed.y = Mathf.Lerp(placed.y, Mathf.Max(placed.y, Ground(p) + SoleHeight), Kneel);
+                animator.SetIKPosition(goal, placed);
+                animator.SetIKPositionWeight(goal, 1f);
+                var normal = ground.terrainData.GetInterpolatedNormal(
+                    (p.x - ground.transform.position.x) / ground.terrainData.size.x, (p.z - ground.transform.position.z) / ground.terrainData.size.z);
+                animator.SetIKRotation(goal, Quaternion.FromToRotation(Vector3.up, normal) * animator.GetIKRotation(goal));
+                animator.SetIKRotationWeight(goal, FootTilt);
+            }
+        }
+
+        float Ground(Vector3 p) => ground.SampleHeight(p) + ground.transform.position.y;
 
         void OnAnimatorIK(int layer)
         {
+            if (animator != null)
+            {
+                if (FeetOnSlope && SlopeFeet) PlaceFeet();
+                else
+                {
+                    animator.SetIKPositionWeight(AvatarIKGoal.LeftFoot, 0f); animator.SetIKPositionWeight(AvatarIKGoal.RightFoot, 0f);
+                    animator.SetIKRotationWeight(AvatarIKGoal.LeftFoot, 0f); animator.SetIKRotationWeight(AvatarIKGoal.RightFoot, 0f);
+                }
+            }
             if (animator == null || rifle == null || !Holding)
             {
                 if (animator != null) animator.SetIKPositionWeight(AvatarIKGoal.LeftHand, 0f);
@@ -83,32 +117,123 @@ namespace FiveRivers.Combat
         public static bool ShapeHands = true;
 
         bool Shaped => ShapeHands && leftHand != null && rightHand != null && leftUpper != null && leftFore != null
-            && leftIndex != null && leftLittle != null && rightIndex != null && rightLittle != null;
+            && rightUpper != null && rightFore != null && leftJoints != null && rightJoints != null;
 
-        // The run clip does not hold a rifle: the trigger hand points a finger and the support hand swings open.
-        // While he runs (weight = how much of the run carry is on) the support hand is brought under the
-        // fore-end, both palms are turned onto the wood and the fingers closed round it. The aiming and firing
-        // clips already grip correctly and are left exactly as they are (weight 0).
+        // Set by EnemyAgent before Shape: how far the rifle is into the shoulder.
+        public float Shoulder { get; set; }
+        // How much of the shouldering is over before the forefinger leaves the side of the stock for the trigger.
+        public static float FingerToTriggerFrom = 0.6f;
+        // Kneeling, his left shoulder moves a few centimetres from man to man and frame to frame: where the arm falls
+        // short, the hand takes the fore-end that much nearer (its section is the same all along there).
+        public static float SlideMost = 0.1f;
+        // Between under the magazine and any hold on the fore-end the hand drops this far off the rifle on the way
+        // (straight across, its fingers went 14 mm through the magazine).
+        public static Vector3 TriggerClear = new Vector3(0.012f, 0f, -0.012f);
+        public static float MagazineClear = 0.05f;   // (0.035 still let it graze the magazine by 6 mm, 2026-11-23)
+        public float SupportWristBend { get; private set; }   // degrees between forearm and hand (check values)
+        public float TriggerWristBend { get; private set; }
+        public float SupportShort { get; private set; }       // how far each wrist stayed from its hold, metres (check values)
+        public float TriggerShort { get; private set; }
+
+        static readonly Unity.Profiling.ProfilerMarker ShapeMarker = new Unity.Profiling.ProfilerMarker("EnemyHandIK.Shape");
+
         // Call in LateUpdate, after the rifle has been placed.
-        public void Shape(float weight)
+        // aim: 1 when the rifle is in the aim (cover, firing), 0 while it is carried running
+        // low: 1 while the rifle is carried low across the body (crouched run)
+        public void Shape(float weight, float aim = 0f, float low = 0f)
+        {
+            using (ShapeMarker.Auto()) ShapeCore(weight, aim, low);
+        }
+
+        void ShapeCore(float weight, float aim, float low)
         {
             if (weight <= 0f || !Holding || rifle == null || !Shaped) return;
-            weight = Mathf.Clamp01(weight);
-            var a = rifle.TransformPoint(axisLocalStart);
-            var along = (rifle.TransformPoint(axisLocalEnd) - a).normalized;
-            // the wrist goes under and to the left of the wood, so the palm (not the wrist bone) lies under it
-            var wrist = a + along * SupportAhead + rifle.up * ForeEndAbove + rifle.TransformDirection(SupportWrist);
-            Reach(leftUpper, leftFore, leftHand, Vector3.Lerp(leftHand.position, wrist, weight),
-                animator.transform.TransformDirection(new Vector3(-0.4f, -0.8f, 0.1f)));
-            // trigger hand: palm against the right of the stock wrist, fingers along the wood and slightly up
-            var trigger = Quaternion.LookRotation(rifle.TransformDirection(new Vector3(0f, .35f, 1f)), -rifle.right) * Quaternion.Inverse(rightPalmFrame);
-            rightHand.rotation = Quaternion.Slerp(rightHand.rotation, Quaternion.RotateTowards(rightHand.rotation, trigger, MaxTriggerTurn), weight);
-            // support hand: palm up under the fore-end, fingers wrapping across to the right
-            var across = rifle.TransformDirection(new Vector3(1f, .12f, .05f));
-            var support = Quaternion.LookRotation(across, Vector3.Cross(rifle.forward, across)) * Quaternion.Inverse(leftPalmFrame);
-            leftHand.rotation = Quaternion.Slerp(leftHand.rotation, support, weight);
-            Close(rightFingers, rightIndex, rightLittle, true, weight);
-            Close(leftFingers, leftIndex, leftLittle, false, weight);
+            weight = Mathf.Clamp01(weight); aim = Mathf.Clamp01(aim); low = Mathf.Clamp01(low);
+            float kneel = Mathf.Clamp01(Kneel);
+            float shouldered = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(Shoulder));
+            float onTrigger = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(FingerToTriggerFrom, 1f, shouldered));
+            var body = animator.transform;
+
+            // trigger hand: carried, or in the shoulder
+            EnemyGrips.Hold carried = EnemyGrips.RightCarry, aimed = EnemyGrips.RightAim;
+            // (2026-11-23) straight from one hold to the other the ball of the thumb went up to 9 mm through the small
+            // of the stock on the way: half way it stands this far out and back (rifle space), 2 mm
+            var rightWay = TriggerClear * Mathf.Sqrt(Mathf.Clamp01(4f * shouldered * (1f - shouldered)));
+            var rightAt = rifle.TransformPoint(Vector3.Lerp(carried.Wrist, aimed.Wrist, shouldered) + rightWay);
+            var rightTurn = rifle.rotation * Quaternion.Slerp(carried.Turn, aimed.Turn, shouldered);
+            var rightElbow = body.TransformDirection(Vector3.Slerp(carried.Elbow, aimed.Elbow, shouldered));
+            TriggerShort = Place(rightUpper, rightFore, rightHand, rightAt, rightTurn, rightElbow, weight);
+            for (int i = 0; i < rightJoints.Length; i++)
+            {
+                var joint = rightJoints[i];
+                if (joint == null) continue;
+                bool index = i >= 3 && i < 6;
+                var turn = Quaternion.Slerp(carried.Fingers[i], aimed.Fingers[i], index ? onTrigger : shouldered);
+                joint.localRotation = weight < 1f ? Quaternion.Slerp(joint.localRotation, turn, weight) : turn;
+            }
+
+            // support hand: under the magazine standing in the aim, on the fore-end kneeling and on the move
+            EnemyGrips.Hold run = EnemyGrips.LeftRun, stand = EnemyGrips.LeftStand, knee = EnemyGrips.LeftKneel, across = EnemyGrips.LeftLow;
+            var leftAt = rifle.TransformPoint(Vector3.Lerp(Vector3.Lerp(run.Wrist, Vector3.Lerp(stand.Wrist, knee.Wrist, kneel), aim), across.Wrist, low));
+            float underMagazine = aim * (1f - kneel) * (1f - low);
+            leftAt -= rifle.up * (MagazineClear * Mathf.Sqrt(Mathf.Clamp01(4f * underMagazine * (1f - underMagazine))));
+            var leftTurn = rifle.rotation * Mix(run.Turn, stand.Turn, knee.Turn, across.Turn, aim, kneel, low);
+            var leftElbow = body.TransformDirection(Vector3.Lerp(Vector3.Lerp(run.Elbow, Vector3.Lerp(stand.Elbow, knee.Elbow, kneel), aim), across.Elbow, low));
+            SupportShort = Place(leftUpper, leftFore, leftHand, SlideIntoReach(leftAt), leftTurn, leftElbow, weight);
+            for (int i = 0; i < leftJoints.Length; i++)
+            {
+                var joint = leftJoints[i];
+                if (joint == null) continue;
+                var turn = Mix(run.Fingers[i], stand.Fingers[i], knee.Fingers[i], across.Fingers[i], aim, kneel, low);
+                joint.localRotation = weight < 1f ? Quaternion.Slerp(joint.localRotation, turn, weight) : turn;
+            }
+
+            TriggerWristBend = Bend(rightFore, rightHand, rightJoints[6]);
+            SupportWristBend = Bend(leftFore, leftHand, leftJoints[6]);
+        }
+
+        static Quaternion Mix(Quaternion run, Quaternion stand, Quaternion knee, Quaternion across, float aim, float kneel, float low)
+        {
+            return Quaternion.Slerp(Quaternion.Slerp(run, Quaternion.Slerp(stand, knee, kneel), aim), across, low);
+        }
+
+        static float Place(Transform upper, Transform fore, Transform hand, Vector3 at, Quaternion turn, Vector3 elbow, float weight)
+        {
+            turn = Quaternion.Slerp(hand.rotation, turn, weight);
+            at = Vector3.Lerp(hand.position, at, weight);
+            Reach(upper, fore, hand, at, elbow);
+            hand.rotation = turn;
+            return Vector3.Distance(hand.position, at);
+        }
+
+        Vector3 SlideIntoReach(Vector3 at)
+        {
+            float arm = Vector3.Distance(leftUpper.position, leftFore.position) + Vector3.Distance(leftFore.position, leftHand.position) - 0.002f;
+            var from = at - leftUpper.position;
+            float over = from.sqrMagnitude - arm * arm;
+            if (over <= 0f) return at;
+            var along = rifle.forward;
+            float b = Vector3.Dot(from, along), root = b * b - over;
+            float back = root >= 0f ? b - Mathf.Sqrt(root) : b;   // (never in reach: as near as the fore-end comes)
+            return at - along * Mathf.Clamp(back, 0f, SlideMost);
+        }
+
+        static float Bend(Transform fore, Transform hand, Transform middle)
+        {
+            return middle == null ? 0f : Vector3.Angle(hand.position - fore.position, middle.position - hand.position);
+        }
+
+        // Crouched run (2026-11-15): the clip keeps the trigger hand close in against the chest, so a rifle carried at
+        // the low ready from that hand had its butt behind the shoulder, outside the arm. The trigger wrist is put
+        // where it must be for the butt to pass under the forearm by the hip: 'offset' is in the agent's own axes, from
+        // the shoulder joint. Call in LateUpdate before the rifle is placed from the hand.
+        public static Vector3 CarryElbow = new Vector3(0.25f, -0.5f, -0.8f);
+        public void ReachTrigger(Vector3 offset, float weight)
+        {
+            if (weight <= 0f || !Holding || rightUpper == null || rightFore == null || rightHand == null) return;
+            var root = animator.transform;
+            var target = rightUpper.position + root.TransformDirection(offset);
+            Reach(rightUpper, rightFore, rightHand, Vector3.Lerp(rightHand.position, target, Mathf.Clamp01(weight)), root.TransformDirection(CarryElbow));
         }
 
         // Two-bone reach: the wrist goes to the target, the elbow bends towards the hint.
@@ -126,72 +251,6 @@ namespace FiveRivers.Combat
             var elbow = upper.position + axis * alongAxis + bend * height;
             upper.rotation = Quaternion.FromToRotation(fore.position - upper.position, elbow - upper.position) * upper.rotation;
             fore.rotation = Quaternion.FromToRotation(hand.position - fore.position, target - fore.position) * fore.rotation;
-        }
-
-        // Fingers start from the avatar's own straight joints (never a second curl on top of the clip's) and
-        // bend towards the wood. The trigger finger stays long, alongside the guard.
-        void Close(Transform[][] fingers, Transform index, Transform little, bool triggerHand, float weight)
-        {
-            var axis = (index.position - little.position).normalized;
-            // the support hand closes round the fore-end wood, the trigger hand round the stock wrist
-            var stockA = rifle.TransformPoint(axisLocalStart) + (triggerHand ? Vector3.zero : rifle.up * ForeEndAbove);
-            var stockDirection = rifle.forward;
-            for (int finger = 0; finger < fingers.Length; finger++)
-            {
-                var chain = fingers[finger];
-                if (chain[0] == null || chain[1] == null || chain[2] == null) continue;
-                Quaternion clip0 = chain[0].localRotation, clip1 = chain[1].localRotation, clip2 = chain[2].localRotation;
-                foreach (var bone in chain) bone.localRotation = fingerRest[bone];
-                var knuckle = chain[0].position;
-                var onAxis = stockA + stockDirection * Vector3.Dot(knuckle - stockA, stockDirection);
-                var inward = onAxis - knuckle;
-                float sign = Vector3.Dot(Vector3.Cross(axis, chain[1].position - knuckle), inward) >= 0f ? 1f : -1f;
-                bool triggerFinger = triggerHand && finger == 0;
-                var curl = triggerFinger ? new Vector3(12f, 18f, 8f) : triggerHand ? new Vector3(32f, 58f, 24f) : SupportCurl;
-                chain[0].rotation = Quaternion.AngleAxis(sign * curl.x, axis) * chain[0].rotation;
-                chain[1].rotation = Quaternion.AngleAxis(sign * curl.y, axis) * chain[1].rotation;
-                chain[2].rotation = Quaternion.AngleAxis(sign * curl.z, axis) * chain[2].rotation;
-                if (weight >= 1f) continue;
-                // easing in and out of the run: part of the way from the clip's own fingers
-                chain[0].localRotation = Quaternion.Slerp(clip0, chain[0].localRotation, weight);
-                chain[1].localRotation = Quaternion.Slerp(clip1, chain[1].localRotation, weight);
-                chain[2].localRotation = Quaternion.Slerp(clip2, chain[2].localRotation, weight);
-            }
-        }
-
-        Transform[][] Fingers(bool left)
-        {
-            var result = new Transform[4][];
-            // HumanBodyBones keeps each finger's proximal/intermediate/distal triplet contiguous.
-            int first = (int)(left ? HumanBodyBones.LeftIndexProximal : HumanBodyBones.RightIndexProximal);
-            for (int finger = 0; finger < 4; finger++)
-            {
-                result[finger] = new Transform[3];
-                for (int joint = 0; joint < 3; joint++)
-                    result[finger][joint] = animator.GetBoneTransform((HumanBodyBones)(first + finger * 3 + joint));
-            }
-            return result;
-        }
-
-        void CacheRest(Transform[] chain, SkeletonBone[] skeleton)
-        {
-            foreach (var bone in chain)
-            {
-                if (bone == null) continue;
-                var rotation = bone.localRotation;
-                foreach (var rest in skeleton) if (rest.name == bone.name) { rotation = rest.rotation; break; }
-                fingerRest[bone] = rotation;
-            }
-        }
-
-        // Same construction as AllyRiflePose.PalmFrame: forward runs from the wrist to the knuckles, up is the way
-        // the palm faces.
-        static Quaternion PalmFrame(Transform hand, Transform index, Transform little, bool left)
-        {
-            if (hand == null || index == null || little == null) return Quaternion.identity;
-            var along = hand.InverseTransformDirection((index.position + little.position) * .5f - hand.position);
-            var across = hand.InverseTransformDirection(index.position - little.position);
-            return Quaternion.LookRotation(along, left ? Vector3.Cross(across, along) : Vector3.Cross(along, across));
         }
     }
 }

@@ -32,6 +32,8 @@ namespace FiveRivers.Combat
         public bool Reloading => Current == WeaponSlot.M1 ? m1.Reloading : bazooka.Reloading;
 
         public event Action<WeaponSlot> Switched;   // 플레이어가 1 · 2로 바꿨을 때만
+        public event Action<WeaponSlot, float> Lowering;
+        public event Action<WeaponSlot, float> Raising;
         public event Action LoadoutReset;          // 체크포인트 · 새 회차 (소리 없음)
         public event Action BazookaGiven;
 
@@ -42,6 +44,9 @@ namespace FiveRivers.Combat
         // Off by request (2026-11-07): aim through the real rear-sight model at its original eye position, no
         // painted ghost ring or focus blur. Set true to bring the ghost-ring presentation back.
         public static bool PeepRing = false;
+        // Off by request (2026-11-22): no round rear-sight plate; he aims by the front post alone. Its tip stands at
+        // the middle of the screen, where the shot goes. Set true to put the plate back.
+        public static bool RearPlate = false;
         PeepSightOverlay peep;
         Transform rearSight;
         Renderer[] rearApertures = Array.Empty<Renderer>();
@@ -68,8 +73,13 @@ namespace FiveRivers.Combat
                 if (sp.z > 0f) centre = sp;
             }
             peep.Show(ring, centre);
-            foreach (var r in rearApertures) r.forceRenderingOff = ring > 0.5f;
+            foreach (var r in rearApertures) r.forceRenderingOff = !RearPlate || ring > 0.5f || CutsceneHidden;
         }
+
+        // A staged sequence has hidden the first-person body (CutsceneRig.HidePlayer). Without this the line above
+        // switched the rear aperture back on every frame, and it hung alone in the corner of the view as the
+        // sequence camera came back to the player's eyes (2026-11-13).
+        public bool CutsceneHidden { get; set; }
 
         void Update()
         {
@@ -92,7 +102,19 @@ namespace FiveRivers.Combat
             }
             if (Switching)
             {
-                if (Time.time >= hideAt) ShowOnly(pending);
+                if (shown != pending && (Time.time >= hideAt || Time.time >= switchEnd))
+                {
+                    if (resetOnSwap)
+                    {
+                        // (ReturnToRifle) the bazooka is down and out of sight: now the ammunition and the poses go back
+                        resetOnSwap = false;
+                        m1.ResetAmmo();
+                        bazooka.ResetAmmo();
+                        LoadoutReset?.Invoke();
+                    }
+                    ShowOnly(pending);
+                    Raising?.Invoke(pending, Mathf.Max(0f, switchEnd - hideAt));
+                }
                 if (Time.time >= switchEnd)
                 {
                     Switching = false;
@@ -107,6 +129,11 @@ namespace FiveRivers.Combat
             bool weaponCanAct = canAct && !Switching;
             if (Current == WeaponSlot.M1) m1.Tick(weaponCanAct, aim);
             else bazooka.Tick(weaponCanAct, aim);
+            if (Switching && shown != Current)
+            {
+                if (shown == WeaponSlot.M1) m1.Tick(false, false);
+                else bazooka.Tick(false, false);
+            }
 
             float blend = Current == WeaponSlot.M1 ? m1.AimBlend : bazooka.AimBlend;
             float aimFov = Current == WeaponSlot.M1 ? config.m1AimFov : config.bazookaAimFov;
@@ -125,6 +152,7 @@ namespace FiveRivers.Combat
             Switching = true;
             hideAt = Time.time + unequip;
             switchEnd = hideAt + equip;
+            Lowering?.Invoke(Current, unequip);
         }
 
         void ShowOnly(WeaponSlot slot)
@@ -151,8 +179,20 @@ namespace FiveRivers.Combat
         }
 
         // 체크포인트 복구 · 새 회차: 탄약을 체크포인트 값으로 되돌린다.
+        // 전차를 잡고 고지 공격으로 넘어갈 때 (2026-11-23). ResetLoadout(true, M1)을 그대로 불렀더니 로켓이 터지는 것을
+        // 보는 바로 그 프레임에 손의 바주카가 소총으로 바뀌어 있었다(조준 중이면 소총 조준 화면이 그대로 떴다).
+        // 바주카를 들고 있으면 내려놓는 동작을 거쳐 소총을 들고, 탄약 · 자세는 바주카가 화면에서 내려간 순간에 되돌린다.
+        bool resetOnSwap;
+        public void ReturnToRifle()
+        {
+            if (Switching || Current != WeaponSlot.Bazooka) { ResetLoadout(BazookaUnlocked, WeaponSlot.M1); return; }
+            resetOnSwap = true;
+            BeginSwitch(WeaponSlot.M1);
+        }
+
         public void ResetLoadout(bool bazookaUnlocked, WeaponSlot slot)
         {
+            resetOnSwap = false;
             BazookaUnlocked = bazookaUnlocked;
             m1.ResetAmmo();
             bazooka.ResetAmmo();

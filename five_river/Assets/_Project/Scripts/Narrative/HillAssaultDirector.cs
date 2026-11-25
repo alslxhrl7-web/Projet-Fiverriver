@@ -18,8 +18,12 @@ namespace FiveRivers.Narrative
         enum Arrival { Waiting, Climbing, Talking, Closing }
 
         // Tae-seok appears out of view on the slope below the crest and walks the last stretch up.
-        const float ClimbStartDistance = 18f, ClimbSpeed = 1.8f, WalkClipSpeed = 1.3f, MeetDistance = 3.2f, StandOff = 2.6f;
+        // WalkClipSpeed: ground speed of the students' walk at rate 1 (A_ROK_Walk_Tired_v2, AOC_ROK_Student: 1.0 m/s; was 1.3
+        // for the old clip, 2026-11-24). ClimbSpeed 1.8 -> 1.4: at 1.8x the tired walk turned into short quick shuffling steps
+        const float ClimbStartDistance = 18f, ClimbSpeed = 1.4f, WalkClipSpeed = 1.0f, MeetDistance = 3.2f, StandOff = 2.6f;
         // The crest is captured by reaching the highest boulder on the hill top (the player cannot stand on it).
+        const float GreetTurn = 2f, GreetTurnSpeed = 160f, FaceHeight = 1.5f;
+        float greetUntil;
         const float SummitReach = 3.5f, SummitRockSearch = 40f;
         static readonly int SpeedId = Animator.StringToHash("Speed");
 
@@ -33,6 +37,8 @@ namespace FiveRivers.Narrative
         Camera view;
         GameText copy;
         Stage stage;
+        // 0 at the trench exit, 1 at the summit boulder; DawnDirector lets the sky lighten only this far
+        public float ClimbProgress => started ? Mathf.Clamp01((float)stage / (float)Stage.Summit) : 0f;
         bool started;
         readonly List<Transform> pendingDefenders = new List<Transform>();
         float nextSpawnAttempt;
@@ -45,6 +51,11 @@ namespace FiveRivers.Narrative
         bool arrivalStarted;
         Transform climber;
         Animator climberAnimator;
+        // seconds into Park's last line before the recruit moves, and how much longer the scene is held for it
+        public static float TakePlaceAfter = 1.5f, TakePlaceExtra = 1.6f;
+        static readonly int CrouchId = Animator.StringToHash("Crouch"), KneelState = Animator.StringToHash("Idle_Trench");
+        float takePlaceAt;
+        bool tookPlace;
         bool climberWalking;
         readonly List<Vector3> climbPath = new List<Vector3>();
         int climbCorner;
@@ -204,6 +215,7 @@ namespace FiveRivers.Narrative
                 allies.Hold(player.transform.position);
             }
             allies.Settle();
+            if (CutsceneRig.Running > 0) return; // the summit dawn sequence plays first
             switch (arrival)
             {
                 case Arrival.Waiting:
@@ -227,18 +239,44 @@ namespace FiveRivers.Narrative
                         lastGuideKey = lastGuideText = null;
                         subtitles.Say(copy.taeSeokMeets);
                         nextLineAt = Time.time + copy.taeSeokMeets.duration + .3f;
+                        greetUntil = Time.time + GreetTurn;
                         arrival = Arrival.Talking;
                     }
                     break;
                 case Arrival.Talking:
                     FaceClimberToPlayer();
+                    // he stands lower on the slope: bring his face into frame as the greeting starts, then leave the view alone
+                    if (Time.time < greetUntil && climber != null)
+                        player.LookToward(climber.position + Vector3.up * FaceHeight, GreetTurnSpeed * Time.deltaTime);
                     if (Time.time < nextLineAt) return;
                     subtitles.Say(copy.parkMansuPlace);
-                    nextLineAt = Time.time + copy.parkMansuPlace.duration + .5f;
+                    nextLineAt = Time.time + copy.parkMansuPlace.duration + .5f + TakePlaceExtra;
+                    takePlaceAt = Time.time + TakePlaceAfter;
+                    tookPlace = false;
                     arrival = Arrival.Closing;
                     break;
                 case Arrival.Closing:
-                    FaceClimberToPlayer();
+                    // 2026-11-18: told "that is Man-su's place, get down there", he went on standing and looking at the
+                    // player until the screen changed. He now turns to the line he has been given and goes down on one knee.
+                    if (Time.time < takePlaceAt || climber == null) FaceClimberToPlayer();
+                    else
+                    {
+                        var outward = climber.position - points.assaultCovers[9].position; outward.y = 0f; // on, the way the assault was going
+                        if (outward.sqrMagnitude > .01f)
+                        {
+                            var want = Quaternion.LookRotation(outward);
+                            climber.rotation = Quaternion.RotateTowards(climber.rotation, want, 150f * Time.deltaTime);
+                            if (!tookPlace && Quaternion.Angle(climber.rotation, want) < 12f)
+                            {
+                                tookPlace = true;
+                                if (climberAnimator != null)
+                                {
+                                    climberAnimator.SetBool(CrouchId, true);
+                                    if (climberAnimator.HasState(0, KneelState)) climberAnimator.CrossFadeInFixedTime(KneelState, .4f);
+                                }
+                            }
+                        }
+                    }
                     if (Time.time >= nextLineAt) flow.ReportGoalMet(FlowSection.Dawn);
                     break;
             }
@@ -267,6 +305,12 @@ namespace FiveRivers.Narrative
                 climber = dawn.SpawnClimber(hit.position, facing.sqrMagnitude > .01f ? Quaternion.LookRotation(facing) : Quaternion.identity);
                 if (climber == null) return false;
                 climberAnimator = climber.GetComponentInChildren<Animator>();
+                if (climberAnimator != null)
+                {
+                    var placement = climberAnimator.GetComponent<AlliedTerrainFootPlacement>();
+                    if (placement == null) placement = climberAnimator.gameObject.AddComponent<AlliedTerrainFootPlacement>();
+                    placement.ConfigureClimber(climber);
+                }
                 nextClimbPath = 0f;
                 return true;
             }
@@ -359,7 +403,7 @@ namespace FiveRivers.Narrative
             var anchor = points.enemySpawns[2].position;
             Vector3 best = anchor;
             float bestHeight = float.NegativeInfinity;
-            foreach (var rock in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude))
+            foreach (var rock in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
             {
                 var parent = rock.transform.parent;
                 if (parent == null || !parent.name.StartsWith("Granite_Boulder")) continue;
@@ -389,6 +433,13 @@ namespace FiveRivers.Narrative
             if (defender == null)
                 pendingDefenders.Add(cover);
             else defenders.Add(defender);
+            // 2026-11-18 (general run): the ridge is held by more than one man a cover; the others kneel in the open
+            // beside it. The squad's fire brings these down (EnemyDirector.AllyShotAt), the last one is the player's.
+            for (int i = 0; i < enemies.HillExtraDefenders; i++)
+            {
+                var extra = enemies.SpawnDefenderBeside(cover);
+                if (extra != null) defenders.Add(extra);
+            }
         }
 
 

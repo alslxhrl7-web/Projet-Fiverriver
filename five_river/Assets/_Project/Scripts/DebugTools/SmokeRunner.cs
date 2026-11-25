@@ -31,6 +31,7 @@ namespace FiveRivers.DebugTools
             // -fiverivers-smoke-runs 10 : 회차 수 (2-6 합격 기준 10회)
             int i = System.Array.IndexOf(args, "-fiverivers-smoke-runs");
             if (i >= 0 && i + 1 < args.Length && int.TryParse(args[i + 1], out int n)) runs = n;
+            Application.runInBackground = true; // an unfocused window would otherwise stall the check
             StartCoroutine(Run());
         }
 
@@ -93,7 +94,11 @@ namespace FiveRivers.DebugTools
                     flow.AbortToTitle();
                     break;
                 }
+                // 빌드에서도 바퀴 · 궤도가 구르는지 (메시 Read/Write · Burst에 달려 있다, 2026-11-13)
+                var gear = tank.GetComponentInChildren<TankRunningGear>();
+                float rolledBefore = gear != null ? gear.Distance(0) + gear.Distance(1) : 0f;
                 yield return new WaitForSecondsRealtime(1f);
+                Check(run, "tank tracks rolling", gear != null && gear.TrackCount == 2 && gear.Distance(0) + gear.Distance(1) - rolledBefore > 0.5f);
                 var body = tank.transform.GetChild(0);
                 tank.OnRocketHit(body.position, body.position - body.right * 40f);
                 tank.OnRocketHit(body.position, body.position - body.right * 40f);

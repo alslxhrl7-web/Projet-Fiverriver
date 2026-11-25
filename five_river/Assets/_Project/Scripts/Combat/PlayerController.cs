@@ -36,7 +36,10 @@ namespace FiveRivers.Combat
         public Transform CameraPivot => cameraPivot;
         public bool Crouched { get; private set; }
         public bool Sprinting { get; private set; }
+        public static bool DebugForceSprint; // capture/review tools only
         public bool Aiming { get; set; }
+        // 크게 맞은 뒤의 손 떨림 (2026-11-24, WoundAftermathDirector): 시선에 더하는 좌우(x) · 위아래(y) 도. 실제 탄도에도 실린다.
+        public Vector2 AimTremor { get; set; }
         public Vector2 MoveInput { get; private set; }
 
         // 튜토리얼 행동 판정용 누적 값 (회차 시작 · 복구 때 0)
@@ -72,12 +75,12 @@ namespace FiveRivers.Combat
                 LookedDegrees += d.magnitude;
             }
             // Raycasts in WeaponHolder.Update must see this frame's mouse pitch.
-            cameraPivot.localRotation = Quaternion.Euler(pitch - recoil, 0f, 0f);
+            cameraPivot.localRotation = Quaternion.Euler(pitch - recoil + AimTremor.y, AimTremor.x, 0f);
 
 
             MoveInput = gate.CanAct ? Controls.Move.ReadValue<Vector2>() : Vector2.zero;
             if (gate.CanAct && Controls.Stance.WasPressedThisFrame()) SetCrouched(!Crouched);
-            Sprinting = gate.CanAct && Controls.Sprint.IsPressed() && MoveInput.y > 0.1f && !Aiming;
+            Sprinting = gate.CanAct && (Controls.Sprint.IsPressed() && MoveInput.y > 0.1f || DebugForceSprint) && !Aiming;
             if (Sprinting && Crouched) SetCrouched(false);
 
             float speed = Crouched ? config.crouchSpeed : Sprinting ? config.sprintSpeed : config.walkSpeed;
@@ -138,7 +141,40 @@ namespace FiveRivers.Combat
                 recoil = (recoil + impulse * dt) * decay;
                 recoilVelocity = (recoilVelocity - omega * impulse * dt) * decay;
             }
-            cameraPivot.localRotation = Quaternion.Euler(pitch - recoil, 0f, 0f);
+            // A shell bursting near by jolts the view (2026-11-18). Only what is drawn moves: Update sets the true
+            // aim again before the weapons cast their rays, so a shot goes where the sights were laid.
+            var jolt = Vector3.zero;
+            if (shakeLeft > 0f)
+            {
+                shakeLeft -= Time.unscaledDeltaTime;
+                float fade = Mathf.Clamp01(shakeLeft / shakeFor);
+                float amount = shakeDegrees * fade * fade, t = Time.unscaledTime * 19f;
+                // Perlin noise stays near its middle: scaled so the swing really reaches about the asked angle
+                jolt = new Vector3((Mathf.PerlinNoise(t, 3.1f) - 0.5f) * 3.6f, (Mathf.PerlinNoise(7.7f, t) - 0.5f) * 2.6f, (Mathf.PerlinNoise(t, t * 0.5f + 11f) - 0.5f) * 0.9f) * amount;
+            }
+            cameraPivot.localRotation = Quaternion.Euler(pitch - recoil + jolt.x + AimTremor.y, jolt.y + AimTremor.x, jolt.z);
+        }
+
+        float shakeDegrees, shakeLeft, shakeFor = 1f;
+        // degrees: the most the view is turned; it dies away over the given time. A stronger jolt replaces a weaker one.
+        public void AddShake(float degrees, float seconds)
+        {
+            if (degrees <= 0f || seconds <= 0f) return;
+            float now = shakeLeft > 0f ? shakeDegrees * (shakeLeft / shakeFor) * (shakeLeft / shakeFor) : 0f;
+            if (degrees < now) return;
+            shakeDegrees = Mathf.Min(degrees, 3f);
+            shakeFor = shakeLeft = seconds;
+        }
+
+        // Turns the view a little toward a point (scripted beats such as greeting someone); the player keeps control.
+        public void LookToward(Vector3 point, float degrees)
+        {
+            var to = point - cameraPivot.position;
+            var flat = new Vector3(to.x, 0f, to.z);
+            if (flat.sqrMagnitude < .0001f) return;
+            transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(flat), degrees);
+            float wanted = -Mathf.Atan2(to.y, flat.magnitude) * Mathf.Rad2Deg;
+            pitch = Mathf.Clamp(Mathf.MoveTowards(pitch, wanted, degrees), -config.pitchLimit, config.pitchLimit);
         }
 
         public void Teleport(Transform point)
@@ -149,6 +185,7 @@ namespace FiveRivers.Combat
             pitch = 0f;
             recoil = 0f;
             recoilVelocity = 0f;
+            shakeLeft = 0f;
             verticalSpeed = 0f;
             Crouched = false;
             eye = config.standEyeHeight;

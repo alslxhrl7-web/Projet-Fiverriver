@@ -7,6 +7,9 @@ namespace FiveRivers.Combat
 {
     // Defensive supporting fire is presentation only: it cannot damage, kill, or advance a goal.
     // Cadence and range share WaveConfig; no extra difficulty or progression system is introduced.
+    // 2026-11-18 (general run only): each aimed round is reported to EnemyDirector.AllyShotAt, which may let it bring
+    // down a man beyond the player's share of the assault (never one who is firing at the player). The exhibit run
+    // is unchanged: there the squad's fire still cannot kill.
     public sealed class AllyCombatant : MonoBehaviour
     {
         [SerializeField] FlowDirector director;
@@ -33,6 +36,31 @@ namespace FiveRivers.Combat
 
         static readonly int FireId = Animator.StringToHash("Fire");
         static readonly int CrouchId = Animator.StringToHash("Crouch");
+        static readonly int AimStandId = Animator.StringToHash("Aim_Stand"), FireStandId = Animator.StringToHash("Fire_Stand");
+        // (2026-11-23, asked for) The allies fire standing at the parapet, not from one knee: with a man to shoot at,
+        // or firing at the slope, they stand in the aim (Aim_Stand / Fire_Stand). They still go down on one knee to
+        // watch the ridge on the hill and under a barrage. False: the kneeling fire as before.
+        public static bool StandToFire = true;
+        public static float StandYawOffset = -25f;   // the body bladed to the rifle, standing
+        // 2026-11-24 (아군 동작 검수): Park's shoulder offset was fitted to his kneeling fire; standing, it put the butt 5 cm
+        // higher and 4 cm further back than the others' (from his clavicle) - beside his jaw, the cheek off the stock.
+        // Standing he uses this one (the butt where the others have it) and lays his head on the stock as they do
+        // (his fit has no head settle: kneeling, his own clip already has the head down).
+        public static Vector3 ParkStandShoulder = new Vector3(0.025f, 0.015f, 0.067f);
+        public static Vector2 ParkStandHead = new Vector2(12f, -6f);
+        public bool StandsToFire { get; private set; }
+        void Posture(bool stand)
+        {
+            StandsToFire = stand;
+            animator.SetBool(CrouchId, !stand);
+            // The controller's parameters are fixed by ANIM_SPEC 1-5, so the two standing states have no transitions
+            // into them: he is cross-faded there from here, and out again by StopFiring or by kneeling.
+            if (stand) { if (!InState(AimStandId) && !InState(FireStandId)) animator.CrossFadeInFixedTime(AimStandId, 0.3f); }
+            else if (InState(AimStandId) || InState(FireStandId)) animator.CrossFadeInFixedTime(IdleTrenchId, 0.3f);
+        }
+        static readonly int IdleTrenchId = Animator.StringToHash("Idle_Trench"), IdleStandId = Animator.StringToHash("Idle_Stand");
+        bool InState(int id) => animator.GetCurrentAnimatorStateInfo(0).shortNameHash == id
+            || (animator.IsInTransition(0) && animator.GetNextAnimatorStateInfo(0).shortNameHash == id);
         static readonly int RunRifleId = Animator.StringToHash("Run_Rifle");
         static readonly int CrouchRunRifleId = Animator.StringToHash("CrouchRun_Rifle");
         Transform rightHand, leftHand;
@@ -41,21 +69,59 @@ namespace FiveRivers.Combat
         EnemyAgent target;
         float nextShot, cueAt, nextPick = float.MaxValue;
         bool pending, engaged, suppressing;
+        [SerializeField, Tooltip("교전 중 표적을 놓친 뒤 무릎 사격 자세로 그 자리를 겨누고 기다리는 시간(초)")] float holdAimAfterTarget = 4f;
+        float lastTargetAt = -100f;
+        Vector3 lastAim;
         Vector3 suppressAim;
         AllyRiflePose riflePose;
         AlliedRifleFit rifleFit;
+        // 2026-11-24: switching between port arms, the aim and the carry used to move the rifle up to 48 cm and 137 degrees
+        // in one frame (the hill cover). The arms and the rifle go from the pose last shown over this many seconds (0 = off).
+        // 2026-11-24 (검수): 0.22 s raised the rifle from port arms to the shoulder faster than a man does; 0.4 s.
+        public static float HoldFadeSeconds = 0.4f;
+        AllyPoseFade poseFade;
+        Vector3 standWatch; float standWatchAt = -1f;
+        // shouldering while standing in the trench (not firing): AllyClipPlayer may start its trench clips from it
+        public bool Shouldering { get; private set; }
+        public static float ShoulderAfter = 0f;   // 0.3 s left the old standing arms on screen first (2026-11-24)
+        float standingSince = -1f;
+
+        Vector3 StandWatchPoint()
+        {
+            var forward = Quaternion.AngleAxis(StandYawOffset, Vector3.up) * transform.forward; forward.y = 0f;
+            var point = transform.position + forward.normalized * 30f;
+            return Physics.Raycast(point + Vector3.up * 80f, Vector3.down, out var hit, 160f, FiveRivers.Core.WorldQuery.All, QueryTriggerInteraction.Ignore)
+                ? hit.point + Vector3.up * 1.0f
+                : point + Vector3.up * 2f;
+        }
+        float lastAdvance, lastRun; int portCut;
         float recoilAt = -100f;
 
+        // 박용팔의 사격 원본은 가슴이 이미 옆으로 돌아가 있어 몸을 덜 비틀어 견착한다.
+        float AimYawOffset => StandsToFire ? StandYawOffset : AlliedRifleFit.IsParkAvatar(animator) ? -26f : rifleYawOffset;
+
         // Set by HillAllies while he walks up the ridge: no turning or firing, rifle in the carry pose.
-        public bool Advancing { get; set; }
+        public bool Advancing
+        {
+            get => advancing;
+            set { advancing = value; if (value) hasAdvanced = true; }
+        }
+        bool advancing;
+        // Has he moved off once since the section began? Before that he waits in the trench for the off.
+        bool hasAdvanced;
         // Kneeling to fire: HillAllies leaves his facing alone while this is true.
         public bool Engaged => engaged;
+        // AllyIdleLife lets the carried rifle ride the chest while an idle clip plays (null until Start).
+        public AllyRiflePose RiflePose => riflePose;
+        // Rigify clips (2026-11-18): set by AllyClipPlayer when it attaches to his animator (null without the clip data).
+        internal AllyClipPlayer Clips { get; set; }
 
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         public int ShotsFired { get; private set; }
         public int MuzzleEffectsSpawned { get; private set; }
         public int AudioCuesRequested { get; private set; }
         public string TargetName => target != null ? target.name : "";
+        public string CarryMode { get; private set; } = "";
 #endif
 
         void Start()
@@ -67,6 +133,7 @@ namespace FiveRivers.Combat
             leftHand = animator.GetBoneTransform(HumanBodyBones.LeftHand);
             rifleFit = animator.GetComponent<AlliedRifleFit>();
             riflePose = new AllyRiflePose(animator, transform, weapon);
+            poseFade = new AllyPoseFade(animator, transform, weapon, HoldFadeSeconds);
             director.Flow.SectionChanged += OnSectionChanged;
             director.Flow.RetryRequested += OnRetry;
             ResetCombat(true);
@@ -88,6 +155,8 @@ namespace FiveRivers.Combat
 
         void OnDisable()
         {
+            // a director takes him over (Choi Man-su's fall): the clip graph lets go of his animator at once
+            if (Clips != null) Clips.Release();
             if (animator != null) StopFiring();
         }
 
@@ -101,6 +170,12 @@ namespace FiveRivers.Combat
         {
             if (!isActiveAndEnabled) return;
             StopFiring();
+            poseFade?.Clear(); // a new section or retry starts from where he is put, not from the last pose
+            Shouldering = false; standingSince = -1f;
+            watching = false;
+            lastTargetAt = -100f;
+            if (resetCounts && takingCover) { takingCover = false; LookUp(); }
+            hasAdvanced = advancing; // already walking (HillAllies may hear the section change first): keep it
             recoilAt = -100f;
             transform.rotation = restingRotation;
             nextShot = Time.time + Random.Range(config.fireIntervalMin, config.fireIntervalMax) * 0.5f;
@@ -114,6 +189,58 @@ namespace FiveRivers.Combat
             && (director.Flow.Section == FlowSection.Scout || director.Flow.Section == FlowSection.Assault
                 || director.Flow.Section == FlowSection.WestAssault
                 || director.Flow.Section == FlowSection.HillAssault && !Advancing);
+
+        // Halted on the hill assault (expanded run) while the fight is on: kneel and watch the ridge.
+        // Only once he has moved off: before the first move he stands ready in the trench, as before.
+        bool HillWatch => hasAdvanced && director.Flow.IsExpanded && director.Flow.Section == FlowSection.HillAssault && CombatActive;
+        bool watching;
+
+        // Under the barrage (2026-11-18): down on one knee behind the parapet, head bowed, no firing. ShellingDirector
+        // sets it for the barrage and the breather after it; LookUp lifts the head again as the dust thins.
+        bool takingCover;
+        FiveRivers.Narrative.HeadBow coverBow;
+        public bool TakingCover => takingCover;
+
+        public void TakeCover(bool on)
+        {
+            if (takingCover == on) return;
+            takingCover = on;
+            if (on)
+            {
+                CancelCue();
+                target = null;
+                watching = false; // picks the low cover aim on the next frame
+                if (isActiveAndEnabled && animator != null) coverBow = FiveRivers.Narrative.HeadBow.On(transform, 30f, 0.45f);
+            }
+            else
+            {
+                LookUp();
+                watching = false; // aims up the field again
+            }
+        }
+
+        public void LookUp()
+        {
+            if (coverBow != null) coverBow.Release(1.1f);
+            coverBow = null;
+        }
+
+        // Behind the parapet, a few metres out and below its top: where the rifle points while he keeps his head down.
+        Vector3 CoverPoint()
+        {
+            var forward = defensiveForward; forward.y = 0f;
+            return transform.position + forward.normalized * 5f - Vector3.up * 0.6f;
+        }
+
+        // A spot on the ground some way up the slope, straight toward the enemy's side of the ridge.
+        Vector3 WatchPoint()
+        {
+            var forward = defensiveForward; forward.y = 0f;
+            var point = transform.position + forward.normalized * 30f;
+            return Physics.Raycast(point + Vector3.up * 80f, Vector3.down, out var hit, 160f, FiveRivers.Core.WorldQuery.All, QueryTriggerInteraction.Ignore)
+                ? hit.point + Vector3.up * 0.8f
+                : point + Vector3.up * 2f;
+        }
 
         // Park keeps his authored standing carry while the player learns the controls.
         bool TutorialCarryPose => director.Flow.Section == FlowSection.Tutorial
@@ -130,10 +257,46 @@ namespace FiveRivers.Combat
             if (Advancing)
             {
                 StopFiring();
+                watching = false;
                 return;
             }
-            if (!CombatActive) target = null;
+            if (!CombatActive || takingCover) target = null;
             else if (target == null || !target.Alive || target.Retreating) target = FindTarget();
+            if (target == null && (HillWatch || takingCover))
+            {
+                // Stopped on the open slope of the hill assault with nobody in sight: down on one knee with the
+                // rifle up the slope, the way a man halts in the open under fire, instead of standing upright with
+                // the rifle at the waist (2026-11-16). No rounds: there is nothing to shoot at.
+                CancelCue();
+                suppressing = false;
+                // under the barrage the muzzle comes down below the parapet: hunched low behind the sandbags, head bowed
+                if (!watching) { watching = true; suppressAim = takingCover ? CoverPoint() : WatchPoint(); }
+                engaged = true;
+                Posture(false);
+                var look = suppressAim - transform.position; look.y = 0f;
+                if (look.sqrMagnitude > 0.01f)
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation,
+                        Quaternion.LookRotation(look) * Quaternion.Euler(0f, -AimYawOffset, 0f), turnSpeed * 0.5f * Time.deltaTime);
+                return;
+            }
+            watching = false;
+            if (target != null) { lastTargetAt = Time.time; lastAim = AimPoint(); }
+            // Lost his man for a moment (behind cover, retargeting) while the fight is on: stays on one knee with the
+            // rifle on the last spot instead of dropping out of the aim. Without this, in the western assault he went
+            // up to fire, down to the low wait and up again every 1-1.5 s, or stood up in the trench (2026-11-18).
+            // While men are still out on the slope (in cover, out of his sight) he stays up too; down only once it is clear.
+            if (target == null && !SuppressActive && engaged && CombatActive && (Time.time - lastTargetAt < holdAimAfterTarget || EnemyOutThere()))
+            {
+                CancelCue();
+                suppressing = false;
+                suppressAim = lastAim; // LateUpdate aims through AimPoint(): the rifle stays on that spot
+                Posture(StandToFire);
+                var hold = lastAim - transform.position; hold.y = 0f;
+                if (hold.sqrMagnitude > 0.01f)
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation,
+                        Quaternion.LookRotation(hold) * Quaternion.Euler(0f, -AimYawOffset, 0f), turnSpeed * 0.5f * Time.deltaTime);
+                return;
+            }
             if (target == null && !SuppressActive)
             {
                 StopFiring();
@@ -143,20 +306,39 @@ namespace FiveRivers.Combat
             if (target == null && (!suppressing || (!pending && Time.time >= nextPick))) PickSuppressAim();
             suppressing = target == null;
             engaged = true;
-            animator.SetBool(CrouchId, true);
+            Posture(StandToFire);
             var direction = AimPoint() - transform.position;
             direction.y = 0f;
             if (direction.sqrMagnitude < 0.01f) return;
-            var aimRotation = Quaternion.LookRotation(direction) * Quaternion.Euler(0f, -rifleYawOffset, 0f);
+            var aimRotation = Quaternion.LookRotation(direction) * Quaternion.Euler(0f, -AimYawOffset, 0f);
             transform.rotation = Quaternion.RotateTowards(transform.rotation, aimRotation, turnSpeed * Time.deltaTime);
             if (pending || Time.time < nextShot || Quaternion.Angle(transform.rotation, aimRotation) > 8f) return;
+            // still coming up from the low wait to one knee (AllyClipPlayer): the rifle is not at his shoulder yet
+            if (Clips != null && Clips.HoldsFire) return;
             if (!suppressing && !CanSee(target)) { target = FindTarget(); nextShot = Time.time + 0.25f; return; }
-            animator.SetTrigger(FireId);
+            if (StandsToFire) animator.CrossFadeInFixedTime(FireStandId, 0.05f, 0, 0f);
+            else animator.SetTrigger(FireId);
             pending = true;
             cueAt = Time.time + fireCueDelay;
             nextShot = Time.time + Random.Range(config.fireIntervalMin, config.fireIntervalMax) * (suppressing ? suppressIntervalScale : 1f);
             // Hold the aim through the shot, then sweep to the next spot well before the next round.
             nextPick = Mathf.Min(cueAt + 0.5f, nextShot - 1f);
+        }
+
+        // 2026-11-24: a new target or the spot he watches used to swing the rifle up to 55 degrees in one frame; the
+        // shouldered rifle now turns to it at most this fast (degrees a second). The first aimed frame starts on the point.
+        public static float AimTurnSpeed = 320f;
+        Vector3 steadyAimDir; bool steadyAimSet;
+        Vector3 SteadyAim()
+        {
+            var want = AimPoint();
+            var from = transform.position + transform.up * 1.4f;
+            var dir = want - from; float far = dir.magnitude;
+            if (far < 0.01f) return want;
+            dir /= far;
+            steadyAimDir = steadyAimSet && AimTurnSpeed > 0f ? Vector3.RotateTowards(steadyAimDir, dir, AimTurnSpeed * Mathf.Deg2Rad * Time.deltaTime, 0f) : dir;
+            steadyAimSet = true;
+            return from + steadyAimDir * far;
         }
 
         Vector3 AimPoint() => target != null
@@ -185,9 +367,17 @@ namespace FiveRivers.Combat
             forward.y = 0f;
             forward = Quaternion.Euler(0f, Random.Range(-suppressSpread, suppressSpread), 0f) * forward.normalized;
             var point = transform.position + forward * Random.Range(suppressDistance.x, suppressDistance.y);
-            suppressAim = Physics.Raycast(point + Vector3.up * 80f, Vector3.down, out var hit, 160f, ~0, QueryTriggerInteraction.Ignore)
+            suppressAim = Physics.Raycast(point + Vector3.up * 80f, Vector3.down, out var hit, 160f, FiveRivers.Core.WorldQuery.All, QueryTriggerInteraction.Ignore)
                 ? hit.point + Vector3.up * 0.6f
                 : point + Vector3.up * 2f;
+        }
+
+        bool EnemyOutThere()
+        {
+            float range = config.sightRange * config.sightRange;
+            foreach (var e in enemies.ActiveEnemies)
+                if (e != null && e.Alive && !e.Retreating && (e.transform.position - transform.position).sqrMagnitude < range) return true;
+            return false;
         }
 
         EnemyAgent FindTarget()
@@ -198,6 +388,8 @@ namespace FiveRivers.Combat
             {
                 if (candidate == null || !candidate.Alive || candidate.Retreating) continue;
                 float d = (candidate.transform.position - transform.position).sqrMagnitude;
+                // the men firing at the player are the player's: the squad takes the others first (2026-11-18)
+                if (enemies.AimsAtPlayer(candidate)) d *= 6f;
                 if (d >= distance || !CanSee(candidate)) continue;
                 nearest = candidate;
                 distance = d;
@@ -210,7 +402,7 @@ namespace FiveRivers.Combat
             var origin = muzzle.position;
             var aim = candidate.transform.position + Vector3.up * (candidate.Standing ? 1.25f : 0.75f);
             if ((aim - origin).sqrMagnitude > config.sightRange * config.sightRange) return false;
-            return !Physics.Linecast(origin, aim, out var hit, ~0, QueryTriggerInteraction.Ignore)
+            return !Physics.Linecast(origin, aim, out var hit, FiveRivers.Core.WorldQuery.All, QueryTriggerInteraction.Ignore)
                 || hit.collider.GetComponentInParent<EnemyAgent>() == candidate;
         }
 
@@ -225,19 +417,98 @@ namespace FiveRivers.Combat
             return now ? (next ? 1f : 1f - t) : next ? t : 0f;
         }
 
+        // The standing aim and shot are the KPA clips, which stand these bodies 11-14 cm above the floor (toes at
+        // 17-20 cm, 6 in their own standing idle): while those states show, the hips come down until the lower toe
+        // is at its idle height over the ground.
+        public static float ToeRest = 0.06f, StandDropMost = 0.25f;
+        Transform standHips, leftToe, rightToe;
+        float standDrop;
+        void StandOnFloor()
+        {
+            float w = Mathf.Clamp01(StateWeight(AimStandId) + StateWeight(FireStandId));
+            if (w <= 0f) { standDrop = 0f; return; }
+            if (standHips == null)
+            {
+                standHips = animator.GetBoneTransform(HumanBodyBones.Hips);
+                leftToe = animator.GetBoneTransform(HumanBodyBones.LeftToes) ?? animator.GetBoneTransform(HumanBodyBones.LeftFoot);
+                rightToe = animator.GetBoneTransform(HumanBodyBones.RightToes) ?? animator.GetBoneTransform(HumanBodyBones.RightFoot);
+            }
+            if (standHips == null || leftToe == null || rightToe == null) return;
+            float low = float.MaxValue;
+            foreach (var toe in new[] { leftToe, rightToe })
+                if (Physics.Raycast(toe.position + Vector3.up * 0.6f, Vector3.down, out var hit, 3f, FiveRivers.Core.WorldQuery.Solid, QueryTriggerInteraction.Ignore))
+                    low = Mathf.Min(low, toe.position.y - hit.point.y);
+            if (low == float.MaxValue) return;
+            standDrop = Mathf.MoveTowards(standDrop, Mathf.Clamp(low - ToeRest, 0f, StandDropMost), Time.deltaTime * 0.6f);
+            standHips.position += Vector3.down * (standDrop * w);
+        }
+
         void LateUpdate()
         {
             if (director.Flow.Paused) return;
+            StandOnFloor();
+            // Rigify clips (2026-11-18, AllyClipPlayer): while a trench clip has the whole pose, the rifle follows the
+            // clip's own track and the hands hold it as the clip has them. The aim, the carry and the tutorial look rest.
+            bool clipRifle = Clips != null && Clips.OwnsRifle;
+            int holdMode = PoseFadeClock.Clip;
+            bool wasShouldering = Shouldering;
+            Shouldering = false;
+            if (!engaged || clipRifle) steadyAimSet = false;
+            // a trench clip started from the shouldered stand: he still counts as standing there (else the clip player would
+            // see the controller busy, stop the clip and the two would take turns every frame)
+            if (clipRifle) { NoteCarry("clip"); Shouldering = wasShouldering; }
             // Both palms come from the actual crouch/fire clip, including its recoil. While he kneels to fire the rifle
             // stays shouldered even on the frame a target is lost (it used to drop into the standing carry).
-            if (engaged)
-                riflePose.Apply(AimPoint(), 0.022f * Mathf.Exp(-(Time.time - recoilAt) * 24f));
+            else if (engaged)
+            {
+                bool parkStanding = StandsToFire && AlliedRifleFit.IsParkAvatar(animator);
+                riflePose.ShoulderOverride = parkStanding ? ParkStandShoulder : (Vector3?)null;
+                riflePose.HeadOverride = parkStanding ? ParkStandHead : (Vector2?)null;
+                riflePose.Apply(SteadyAim(), 0.022f * Mathf.Exp(-(Time.time - recoilAt) * 24f));
+                NoteCarry(watching ? "watch" : "aim");
+                holdMode = watching ? PoseFadeClock.Watch : PoseFadeClock.Aim;
+            }
             else if (rightHand != null && leftHand != null && weapon != null)
             {
                 var section = director.Flow.Section;
-                bool portArms = director.Flow.IsExpanded && (section == FlowSection.HillAssault || section == FlowSection.Dawn)
-                    && riflePose.ApplyPortArms(Advancing ? StateWeight(CrouchRunRifleId) : 0f, Advancing ? StateWeight(RunRifleId) : 0f);
-                if (!portArms && !riflePose.TryApplyCarry())
+                float advance = Advancing ? StateWeight(CrouchRunRifleId) : 0f, run = Advancing ? StateWeight(RunRifleId) : 0f;
+                // the new run clips carry the rifle in both hands themselves: port arms only for what is left of standing
+                bool clipRun = Clips != null && Clips.RunClipsInstalled, clipAdvance = Clips != null && Clips.AdvanceClipsInstalled;
+                // 2026-11-24 (사용자 지시 "새벽고지에서 어깨에 총 매고"): standing at dawn on the hill the rifle is slung
+                Vector3 slungPosition = Vector3.zero; Quaternion slungRotation = Quaternion.identity;
+                bool slung = director.Flow.IsExpanded && section == FlowSection.Dawn && advance <= 0f && run <= 0f
+                    && Clips != null && Clips.SlungPose(out slungPosition, out slungRotation);
+                if (slung) { weapon.SetPositionAndRotation(slungPosition, slungRotation); riflePose.ApplySlungArms(); }
+                bool portArms = !slung && director.Flow.IsExpanded && (section == FlowSection.HillAssault || section == FlowSection.Dawn)
+                    && riflePose.ApplyPortArms(clipAdvance ? 0f : advance, clipRun ? 0f : run, section == FlowSection.Dawn ? 1f : 0f);
+                if (portArms && (clipRun || clipAdvance)) Clips.HoldMovingRifle(weapon, clipRun ? run : 0f, clipAdvance ? advance : 0f);
+                NoteCarry(slung ? "slung" : portArms ? $"port a{StateWeight(CrouchRunRifleId):0.00} r{StateWeight(RunRifleId):0.00}" : "carry");
+                // stopping at cover (Advancing off) or the controller cutting run ↔ crouched advance in one frame moved the
+                // rifle from the clip's track to the standing port arms at once: count those as a change of hold too
+                if (Mathf.Abs(advance - lastAdvance) + Mathf.Abs(run - lastRun) > 0.35f) portCut++;
+                lastAdvance = advance; lastRun = run;
+                holdMode = slung ? PoseFadeClock.Slung
+                    : portArms ? (Advancing ? PoseFadeClock.PortMove : PoseFadeClock.PortStand) + 2 * (portCut & 0xFFFF) : PoseFadeClock.Carry;
+                // 2026-11-24 (사용자 지시 "국군 서 있을 때 참호에서는 견착"): the riflemen without Park's carry profile held the
+                // rifle in the Mixamo standing arms (through the ammo pouches) or the low ready: standing in the trench they
+                // shoulder it in the standing-fire body (Aim_Stand) and watch the ground up the slope, a little to the left of
+                // straight ahead as the bladed stance points the rifle (StandYawOffset), no rounds.
+                bool standing = !portArms && !slung && rifleFit != null && rifleFit.isActiveAndEnabled && !rifleFit.correctCarryPose;
+                // only once he has stood a moment: at a section start the trench clips take him down within half a second,
+                // and raising the rifle just to lower it again read as a twitch
+                if (!standing) standingSince = -1f; else if (standingSince < 0f) standingSince = Time.time;
+                bool shoulder = standing && (wasShouldering || Time.time - standingSince >= ShoulderAfter);
+                bool carried = portArms || slung || shoulder || riflePose.TryApplyCarry();
+                if (shoulder)
+                {
+                    if (!Shouldering) { Shouldering = true; standWatchAt = -1f; }
+                    if (!InState(AimStandId) && !InState(FireStandId)) animator.CrossFadeInFixedTime(AimStandId, 0.3f);
+                    if (Time.time >= standWatchAt) { standWatch = StandWatchPoint(); standWatchAt = Time.time + 2f; }
+                    riflePose.Apply(standWatch, 0f);
+                    NoteCarry("shoulder");
+                    holdMode = PoseFadeClock.Watch;
+                }
+                else if (!carried)
                 {
                     var forward = leftHand.position - rightHand.position;
                     if (forward.sqrMagnitude > 0.001f)
@@ -247,8 +518,15 @@ namespace FiveRivers.Combat
                     }
                 }
             }
-            if (!engaged && (director.Flow.Section == FlowSection.Title || director.Flow.Section == FlowSection.Tutorial))
+            if (wasShouldering && !Shouldering && !StandsToFire && (InState(AimStandId) || InState(FireStandId)))
+                animator.CrossFadeInFixedTime(IdleStandId, 0.3f);
+            // going into or out of a clip: what was done above is kept in proportion (nothing when no clip plays)
+            if (Clips != null) Clips.HoldRifle(weapon);
+            if (!engaged && (Clips == null || Clips.RifleWeight <= 0f)
+                && (director.Flow.Section == FlowSection.Title || director.Flow.Section == FlowSection.Tutorial))
                 riflePose.LookAt(transform.position + defensiveForward * 60f + Vector3.up * 1.4f);
+            // the way he holds the rifle changed this frame (port arms ↔ aim ↔ carry): from the pose last on screen, not in one frame
+            if (poseFade != null && HoldFadeSeconds > 0f) { poseFade.Clock.Duration = HoldFadeSeconds; poseFade.Apply(holdMode, Time.deltaTime); }
             if (!pending || Time.time < cueAt) return;
             pending = false;
             if (suppressing ? !SuppressActive
@@ -259,14 +537,23 @@ namespace FiveRivers.Combat
             // Suppressing rounds hit nearby ground, never an actor or a gameplay hit target.
             var ground = suppressing ? suppressAim + Random.insideUnitSphere * 1.5f
                 : target.transform.position + target.transform.right * Random.Range(0.7f, 1.4f);
-            if (Physics.Raycast(ground + Vector3.up * 2f, Vector3.down, out var hit, 4f, ~0, QueryTriggerInteraction.Ignore)
+            if (Physics.Raycast(ground + Vector3.up * 2f, Vector3.down, out var hit, 4f, FiveRivers.Core.WorldQuery.All, QueryTriggerInteraction.Ignore)
                 && hit.collider.GetComponentInParent<EnemyAgent>() == null
                 && hit.collider.GetComponentInParent<PlayerHealth>() == null)
                 effects.Spawn(EffectKind.ImpactDirt, hit.point, Quaternion.LookRotation(hit.normal));
+            if (!suppressing) enemies.AllyShotAt(target);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             ShotsFired++;
             if (flash != null) MuzzleEffectsSpawned++;
             AudioCuesRequested++;
+#endif
+        }
+
+        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        void NoteCarry(string mode)
+        {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            CarryMode = mode;
 #endif
         }
 
@@ -283,7 +570,10 @@ namespace FiveRivers.Combat
             suppressing = false;
             if (!engaged) return;
             engaged = false;
+            bool stood = StandsToFire;
+            StandsToFire = false;
             animator.SetBool(CrouchId, false);
+            if (stood && (InState(AimStandId) || InState(FireStandId))) animator.CrossFadeInFixedTime(IdleStandId, 0.3f);
             if (animator.GetCurrentAnimatorStateInfo(0).IsName("Fire_Crouch")
                 || (animator.IsInTransition(0) && animator.GetNextAnimatorStateInfo(0).IsName("Fire_Crouch")))
                 animator.CrossFade("Idle_Stand", 0.1f);

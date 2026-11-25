@@ -12,12 +12,39 @@ namespace FiveRivers.Combat
         [SerializeField] Transform visualFrame;
         [SerializeField] Transform muzzle;
         [SerializeField] Material smokeMaterial;
+        [SerializeField] Animator animator;
+        [SerializeField] Transform reloadFrame;
+        [SerializeField] Transform rearMouth;
+        [SerializeField] Transform rocketInHand;
+        [SerializeField] Transform leftUpper, leftForearm, leftWrist, leftGrip;
+        [SerializeField] Transform rightUpper, rightForearm, rightWrist, rightGrip;
+        [SerializeField] Vector3 leftGripShift, rightGripShift;   // added to the grips' own local positions once, on Awake
+        [SerializeField] Vector3 hipViewPosition = new Vector3(.20f, -.09f, .36f);
+        // Hip carry attitude (pitch, yaw, cant). A level tube pointing straight down the view line sits on the
+        // crosshair and fills the stretched right edge of the 70 degree view; a slight dip, inward yaw and cant reads
+        // as a heavy launcher resting on the shoulder.
+        [SerializeField] Vector3 hipViewEuler;
+        [SerializeField] Vector3 aimViewPosition;
+        [SerializeField] Quaternion aimViewRotation = Quaternion.identity;
+        [SerializeField] Vector3 reloadPosition;
+        [SerializeField] Vector3 reloadEuler = new Vector3(-9f, 54f, -12f);
+        [SerializeField] float rocketLength = .45f;
         [Header("A restrained shoulder impulse for a recoilless launcher")]
         [SerializeField, Min(.01f)] float attackSeconds = .025f;
         [SerializeField, Min(.05f)] float settleSeconds = .42f;
         [SerializeField] Vector3 kickPosition = new Vector3(0f, .004f, -.035f);
         [SerializeField] Vector3 kickEuler = new Vector3(-1.4f, .25f, -.6f);
         [SerializeField, Range(0f, 1f)] float aimedKickScale = .6f;
+        // 2026-11-16 "손이 너무 가늘어": the delivered arms read thin at the launcher's distance from the eye. The
+        // animator writes the arms' root every frame, so the size is put back on here, before the arms are fitted.
+        [SerializeField, Range(1f, 2.2f)] float armScale = 1.38f;   // (2026-11-24 pass 2: 1.9 in the scene, the launcher's scale)
+        Transform armsRoot;
+        const float ArmReference = 1.25f;   // the arm scale FitArm's shoulder and elbow offsets were set at
+        [Header("Sprint carry: the tube swings across the body instead of staying at low ready")]
+        [SerializeField] Vector3 sprintOffset = new Vector3(-.06f, -.04f, -.05f);
+        [SerializeField] Vector3 sprintEuler = new Vector3(14f, -28f, 18f);
+        [SerializeField, Min(.01f)] float sprintBlendSeconds = .22f;
+        [SerializeField, Min(0f)] float sprintStepsPerSecond = 3.4f;
         [Header("Short muzzle exhaust; existing rear backblast is retained")]
         [SerializeField, Range(0, 32)] int smokeCount = 12;
         [SerializeField, Min(0f)] float flashIntensity = .65f;
@@ -29,6 +56,16 @@ namespace FiveRivers.Combat
         float firedAt = float.NegativeInfinity;
         float shotScale = 1f;
         bool initialized;
+        bool rocketInserted;
+        Vector3 leftGripPosition;
+        Quaternion leftGripRotation;
+        Quaternion rocketGripRotation;
+        AnimationEventSink animationEvents;
+        PlayerController player;
+        float sprintBlend;
+        static readonly int Reload = Animator.StringToHash("Reload");
+        static readonly int Idle = Animator.StringToHash("Idle");
+        static readonly int Fire = Animator.StringToHash("Fire");
 
         public bool IsReacting => initialized && Time.time - firedAt < settleSeconds;
 
@@ -42,6 +79,20 @@ namespace FiveRivers.Combat
             }
             restPosition = visualFrame.localPosition;
             restRotation = visualFrame.localRotation;
+            ViewmodelFill.Confine(visualFrame, "Bazooka_MoonFill"); // it lit the sandbags in front white
+            if (animator != null) animationEvents = animator.GetComponent<AnimationEventSink>();
+            if (weapons != null) player = weapons.GetComponent<PlayerController>();
+            // the wrist targets moved so that the closed fingers come round the grips (BazookaArmSetup, 2026-11-23)
+            if (rightGrip != null) rightGrip.localPosition += rightGripShift;
+            if (leftGrip != null) leftGrip.localPosition += leftGripShift;
+            if (leftGrip != null)
+            {
+                leftGripPosition = leftGrip.localPosition;
+                leftGripRotation = leftGrip.localRotation;
+                var acrossRocket = new Vector3(.94f, .33f, .10f);
+                rocketGripRotation = Quaternion.LookRotation(acrossRocket, Vector3.Cross(acrossRocket, Vector3.forward))
+                    * Quaternion.Inverse(Quaternion.LookRotation(Vector3.forward, Vector3.left)) * leftGripRotation;
+            }
             if (smokeMaterial != null) CreateSmoke();
             var lightObject = new GameObject("Bazooka_ShotLight");
             lightObject.transform.SetParent(transform, false);
@@ -59,13 +110,20 @@ namespace FiveRivers.Combat
         {
             if (bazooka != null) bazooka.Fired += OnFired;
             if (weapons != null) weapons.LoadoutReset += ResetPresentation;
+            if (animationEvents != null) animationEvents.Raised += OnAnimationEvent;
         }
 
         void OnDisable()
         {
             if (bazooka != null) bazooka.Fired -= OnFired;
             if (weapons != null) weapons.LoadoutReset -= ResetPresentation;
+            if (animationEvents != null) animationEvents.Raised -= OnAnimationEvent;
             ResetPresentation();
+        }
+
+        void OnAnimationEvent(string cue)
+        {
+            if (cue == "RocketInsert") rocketInserted = true;
         }
 
         void OnFired()
@@ -89,17 +147,105 @@ namespace FiveRivers.Combat
                 ? Mathf.SmoothStep(0f, 1f, age / attackSeconds)
                     * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(attackSeconds, settleSeconds, age)))
                 : 0f;
-            visualFrame.SetLocalPositionAndRotation(restPosition + kickPosition * (impulse * shotScale),
-                restRotation * Quaternion.Euler(kickEuler * (impulse * shotScale)));
+            if (animator == null)
+                visualFrame.SetLocalPositionAndRotation(restPosition + kickPosition * (impulse * shotScale),
+                    restRotation * Quaternion.Euler(kickEuler * (impulse * shotScale)));
+            else
+                PoseLauncher();
             flash.enabled = age >= 0f && age < flashSeconds;
             if (flash.enabled) flash.intensity = flashIntensity * (1f - age / flashSeconds);
         }
+
+        void PoseLauncher()
+        {
+            var state = animator.GetCurrentAnimatorStateInfo(0);
+            bool reloading = bazooka.Reloading && state.shortNameHash == Reload;
+            float p = reloading ? Mathf.Clamp01(state.normalizedTime) : 0f;
+            float reveal = Ease(.04f, .24f, p) * (1f - Ease(.69f, .98f, p));
+            var position = Vector3.Lerp(hipViewPosition, aimViewPosition, bazooka.AimBlend) - transform.localPosition;
+            var rotation = Quaternion.Slerp(Quaternion.Euler(hipViewEuler), aimViewRotation, bazooka.AimBlend);
+            if (reloading)
+            {
+                position += reloadPosition * reveal;
+                rotation *= Quaternion.Euler(reloadEuler * reveal);
+            }
+            else if (state.shortNameHash == Idle || state.shortNameHash == Fire)
+            {
+                // 대기의 미세한 흔들림은 견착하면서 줄어들어 실제 가늠쇠가 다시 시선 중앙에 온다.
+                // The fire clip's shove (6 cm back, 4 degrees up) is authored for the hip; shouldered, only
+                // aimedKickScale of it remains, so the rear ring does not jump into the eye.
+                float settle = bazooka.AimBlend * (state.shortNameHash == Fire ? 1f - aimedKickScale : 1f);
+                rotation *= Quaternion.Slerp(Quaternion.identity, Quaternion.Inverse(animator.transform.localRotation), settle);
+                position -= rotation * (animator.transform.localPosition * settle);
+            }
+            bool sprinting = player != null && player.Sprinting && !reloading && (weapons == null || !weapons.Switching);
+            sprintBlend = Mathf.MoveTowards(sprintBlend, sprinting ? 1f : 0f, Time.deltaTime / sprintBlendSeconds);
+            if (sprintBlend > 0f)
+            {
+                float s = Mathf.SmoothStep(0f, 1f, sprintBlend);
+                float step = Time.time * Mathf.PI * sprintStepsPerSecond;
+                var bob = new Vector3(Mathf.Sin(step) * .012f, -Mathf.Abs(Mathf.Sin(step)) * .018f, 0f);
+                position += (sprintOffset + bob) * s;
+                rotation = Quaternion.Euler(sprintEuler * s) * rotation;
+            }
+            reloadFrame.SetLocalPositionAndRotation(position, rotation);
+
+            if (!reloading) rocketInserted = false;
+            if (leftGrip == null || rightGrip == null || rearMouth == null || rocketInHand == null) return;
+
+            float approach = Ease(.23f, .43f, p);
+            float insertion = Ease(.43f, .60f, p);
+            var mouth = rearMouth.localPosition;
+            var approachStart = mouth + new Vector3(-.04f, -.20f, -rocketLength - .065f);
+            var atMouth = mouth + Vector3.back * (rocketLength + .018f);
+            var seated = mouth + Vector3.forward * .012f;
+            var rocketPosition = Vector3.Lerp(Vector3.Lerp(approachStart, atMouth, approach), seated, insertion);
+            rocketInHand.SetLocalPositionAndRotation(rocketPosition, Quaternion.Euler(13f * (1f - approach), 0f, 0f));
+            rocketInHand.gameObject.SetActive(reloading && p >= .19f && !rocketInserted && p < .62f);
+
+            float reach = Ease(.06f, .22f, p) * (1f - Ease(.62f, .94f, p));
+            var carrying = rocketPosition + new Vector3(-.099f, -.064f, rocketLength * .35f);
+            var clear = seated + new Vector3(-.10f, -.135f, .065f);
+            var hand = Vector3.Lerp(carrying, clear, Ease(.59f, .72f, p));
+            leftGrip.localPosition = Vector3.Lerp(leftGripPosition, hand, reach);
+            leftGrip.localRotation = Quaternion.Slerp(leftGripRotation, rocketGripRotation, reach);
+            if (armsRoot == null && leftUpper != null)
+                for (var t = leftUpper; t != null && t != transform; t = t.parent) if (t.name == "Arms") armsRoot = t;
+            if (armsRoot != null) armsRoot.localScale = Vector3.one * armScale;
+            FitArm(leftUpper, leftForearm, leftWrist, leftGrip, -.20f);
+            FitArm(rightUpper, rightForearm, rightWrist, rightGrip, .20f);
+        }
+
+        void FitArm(Transform upper, Transform forearm, Transform wrist, Transform grip, float side)
+        {
+            var cameraFrame = transform.parent;
+            var target = cameraFrame.InverseTransformPoint(grip.position);
+            // (2026-11-24, pass 3) The shoulder and elbow offsets below were set for arms at the scene's 1.25. At 1.9 (pass 2) the
+            // same shoulder spot left the half again longer arm folded hard, its elbow out toward the view: shouldered, the left
+            // sleeve filled the lower left of the screen, and the shot's shove (the hands 2 cm back) pushed it to the near plane
+            // for the 0.42 s the kick settles (seen in the rocket-team check, Docs/Review/rocketteamH*_20261124.png). The offsets
+            // grow with the arms, so the arm keeps the shape it had at 1.25.
+            float s = armScale / ArmReference;
+            float depth = Mathf.Max(.03f, target.z - .34f * s);
+            float height = Mathf.Min(-.25f * s, -.82f * depth - .085f * s);
+            // 팔 시작점은 시야 아래에 두고, 손목은 납품 자세에서 손잡이와 장전 소품에 맞춘다.
+            var shoulder = new Vector3(Mathf.Lerp(target.x, side, .25f), height, depth);   // (not wider: pushed out by s, the elbows turned in)
+            upper.position = cameraFrame.TransformPoint(shoulder);
+            var elbow = shoulder + new Vector3(side * .36f, -.07f, .18f) * s;
+            M1ArmRig.Solve(upper, forearm, wrist, grip, elbowPosition: cameraFrame.TransformPoint(elbow));
+        }
+
+        static float Ease(float from, float to, float p) => Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(from, to, p));
 
         void ResetPresentation()
         {
             if (!initialized) return;
             firedAt = float.NegativeInfinity;
+            rocketInserted = false;
+            sprintBlend = 0f;
             visualFrame.SetLocalPositionAndRotation(restPosition, restRotation);
+            if (reloadFrame != null) reloadFrame.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            if (rocketInHand != null) rocketInHand.gameObject.SetActive(false);
             flash.enabled = false;
             if (smoke != null) smoke.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
         }

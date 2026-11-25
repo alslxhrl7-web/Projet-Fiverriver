@@ -16,12 +16,16 @@ namespace FiveRivers.Narrative
         // Ground speeds: WalkSpeed is the crouched advance between covers, JogSpeed the upright run that closes
         // a gap. The player walks at 3.2 m/s, so anyone more than JogBeyond behind closes up faster than that.
         // Both sit close to the pace their clips were made for, so the legs neither spin nor drag.
-        public static float WalkSpeed = 2.2f, JogSpeed = 4.4f, JogBeyond = 6f, JogUntil = 3f, RepathEvery = 0.75f, SlotTolerance = 2.5f;
-        // How fast the planted foot travels in each clip for a rig of human scale 1 (measured in play with a
-        // planted-foot slip meter on the delivered rigs, 2026-11-10: about 2.3 and 4.8 m/s on the riflemen).
-        // Animation speed follows ground speed / (this * rig scale) so feet do not slide.
-        const float AdvanceClipSpeed = 2.5f, RunClipSpeed = 5.2f, TiredWalkClipSpeed = 0.95f;
-        const float MinAnimSpeed = 0.75f, MaxAnimSpeed = 1.3f;
+        // JogSpeed was 4.4 until 2026-11-17: the run clip's legs cover 2.8 m/s on these rigs (see RunClipSpeed), so at
+        // 4.4 the planted foot skated forward 1.8 m/s, a third of a metre every step. 3.7 is what the clip reaches at
+        // 1.3x, still faster than the walking player.
+        public static float WalkSpeed = 2.2f, JogSpeed = 3.7f, JogBeyond = 6f, JogUntil = 3f, RepathEvery = 0.75f, SlotTolerance = 2.5f;
+        // How fast the planted foot travels in each clip for a rig of human scale 1. Animation speed follows
+        // ground speed / (this * rig scale) so feet do not slide. Measured in play frame by frame on the riflemen
+        // (rig scale 0.918): the crouched advance 2.3 m/s (2026-11-10, still right 2026-11-17), the run 2.8 m/s
+        // (2026-11-17 night; it was taken as 4.8 from the clip delivered before the 11-16 animation merge).
+        const float AdvanceClipSpeed = 2.5f, RunClipSpeed = 3.1f, TiredWalkClipSpeed = 0.95f;
+        const float MinAnimSpeed = 0.75f, MaxAnimSpeed = 1.32f;
         // Between the two gaits' ranges: above this ground speed the run clip takes over, below it gives way again.
         const float RunGaitAbove = 3.3f, RunGaitBelow = 2.9f;
         // Starting, turning and stopping: he turns towards his way before stepping off, picks up and loses speed
@@ -68,6 +72,10 @@ namespace FiveRivers.Narrative
             public Quaternion settle;           // facing to ease into after arriving
             public float settleUntil;
             public float frontLine = float.NegativeInfinity; // just beyond the trench front wall ahead of his post
+            public StrideGrounding stride;      // sets the running body down onto its feet (the clips run 6-12 cm high)
+            // The clip foot speeds this man really has: the Rigify run clips (2026-11-18) are swapped into his two moving
+            // states by AllyClipPlayer when their data is in, and run faster than the old ones (measured by the menu).
+            public float runClip = RunClipSpeed, advanceClip = AdvanceClipSpeed;
         }
 
         readonly List<Follower> followers = new List<Follower>();
@@ -90,16 +98,22 @@ namespace FiveRivers.Narrative
                 if (!ally.isActiveAndEnabled) continue; // a fallen man (Choi Man-su) stays where he is
                 var animator = ally.GetComponentInChildren<Animator>();
                 if (animator == null) continue;
+                // 로켓포반 탄약수(2026-11-24)는 사수 자리에서 출발하지만 돌아갈 자리는 원래 참호 자리다
+                var home = ally.transform.position; var homeFacing = ally.transform.rotation;
+                if (LoaderHandoff.TryGetPost(ally, out var post, out var postFacing)) { home = post; homeFacing = postFacing; }
                 followers.Add(new Follower
                 {
                     combat = ally,
                     body = ally.transform,
                     animator = animator,
-                    homePosition = ally.transform.position,
-                    homeRotation = ally.transform.rotation,
+                    homePosition = home,
+                    homeRotation = homeFacing,
                     rigScale = animator.humanScale * animator.transform.lossyScale.y,
                     hasAdvance = animator.HasState(0, AdvanceState),
                     frontLine = FrontLine(ally.transform),
+                    stride = StrideGrounding.Attach(animator, ally.transform),
+                    runClip = AllyClipPlayer.RunClipSpeedFor(animator, RunClipSpeed),
+                    advanceClip = AllyClipPlayer.AdvanceClipSpeedFor(animator, AdvanceClipSpeed),
                 });
             }
             followers.Sort((a, b) => Flat(a.body.position - exit).CompareTo(Flat(b.body.position - exit)));
@@ -107,7 +121,7 @@ namespace FiveRivers.Narrative
             {
                 followers[i].order = i;
                 followers[i].slot = Slots[i % Slots.Length];
-                followers[i].startAt = Time.time + 0.3f + StartGap * i;
+                followers[i].startAt = Time.time + 0.3f + StartGap * i + LoaderHandoff.DelayFor(followers[i].combat); // 탄약수는 소총을 다시 들 때까지 기다린다
             }
         }
 
@@ -196,7 +210,7 @@ namespace FiveRivers.Narrative
         // The line just beyond the front wall ahead of him, or -infinity when no wall is close (already outside).
         static float FrontLine(Transform body)
         {
-            int n = Physics.RaycastNonAlloc(body.position + Vector3.up * .5f, TrenchFront, hits, WallSearch, ~(1 << 2), QueryTriggerInteraction.Ignore);
+            int n = Physics.RaycastNonAlloc(body.position + Vector3.up * .5f, TrenchFront, hits, WallSearch, FiveRivers.Core.WorldQuery.Solid, QueryTriggerInteraction.Ignore);
             float nearest = float.MaxValue;
             for (int i = 0; i < n; i++)
             {
@@ -208,7 +222,7 @@ namespace FiveRivers.Narrative
             // Past the wall's far face: probe back from beyond it so a thick wall is cleared completely.
             var beyond = body.position + TrenchFront * (nearest + WallSearch);
             float far = nearest;
-            n = Physics.RaycastNonAlloc(beyond + Vector3.up * .5f, -TrenchFront, hits, WallSearch, ~(1 << 2), QueryTriggerInteraction.Ignore);
+            n = Physics.RaycastNonAlloc(beyond + Vector3.up * .5f, -TrenchFront, hits, WallSearch, FiveRivers.Core.WorldQuery.Solid, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < n; i++)
                 if (!IsPerson(hits[i].collider, body)) far = Mathf.Max(far, nearest + WallSearch - hits[i].distance);
             return Vector3.Dot(body.position + TrenchFront * (far + ClearBeyondWall), TrenchFront);
@@ -226,6 +240,7 @@ namespace FiveRivers.Narrative
             {
                 var a = followers[i].body;
                 if (a == null || !a.gameObject.activeInHierarchy) continue;
+                if (LoaderHandoff.DelayFor(followers[i].combat) > 0f) continue; // 소총을 다시 드는 탄약수는 밀리지 않는다 (발이 미끄러짐)
                 var away = a.position - player; away.y = 0f;
                 float gap = away.magnitude;
                 if (gap < PlayerSpace)
@@ -355,11 +370,12 @@ namespace FiveRivers.Narrative
             bool stepping = f.speed > StepOffSpeed;
             f.runGait = f.speed > (f.runGait ? RunGaitBelow : RunGaitAbove);
             int state = !stepping ? IdleState : f.runGait ? RunState : f.hasAdvance ? AdvanceState : TiredWalkState;
-            float clip = f.runGait ? RunClipSpeed : f.hasAdvance ? AdvanceClipSpeed : TiredWalkClipSpeed;
+            float clip = f.runGait ? f.runClip : f.hasAdvance ? f.advanceClip : TiredWalkClipSpeed;
             Play(f.animator, state, stepping ? 0.2f : 0.15f);
             f.animator.speed = stepping ? Mathf.Clamp(f.speed / (clip * f.rigScale), MinAnimSpeed, MaxAnimSpeed) : 1f;
             // The controller's own Idle <-> Walk_Tired transitions listen to Speed: only the old walk may use it.
             f.animator.SetFloat(SpeedId, stepping && state == TiredWalkState ? f.speed : 0f);
+            if (f.stride != null) f.stride.Active = stepping;
         }
 
         static void Play(Animator animator, int state, float fade)
@@ -388,6 +404,7 @@ namespace FiveRivers.Narrative
             f.speed = 0f;
             f.path.Clear();
             f.corner = 0;
+            if (f.stride != null) f.stride.Active = false;
             if (f.animator != null && f.animator.isActiveAndEnabled)
             {
                 f.animator.speed = 1f;
@@ -402,7 +419,7 @@ namespace FiveRivers.Narrative
         static readonly RaycastHit[] hits = new RaycastHit[8];
         static Vector3 Ground(Vector3 p, Transform self)
         {
-            int n = Physics.RaycastNonAlloc(p + Vector3.up * 1.2f, Vector3.down, hits, 3f, ~(1 << 2), QueryTriggerInteraction.Ignore);
+            int n = Physics.RaycastNonAlloc(p + Vector3.up * 1.2f, Vector3.down, hits, 3f, FiveRivers.Core.WorldQuery.Solid, QueryTriggerInteraction.Ignore);
             // of the ground surfaces under him, the one closest to where the path puts his feet (not the highest:
             // walking past a cover wall or a truck must not lift him onto it)
             float best = float.NegativeInfinity, bestGap = float.MaxValue;
