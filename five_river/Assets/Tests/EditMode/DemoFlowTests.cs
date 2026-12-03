@@ -51,7 +51,10 @@ namespace FiveRivers.Tests
         }
 
         [TearDown]
-        public void TearDown() => UnityEngine.Object.DestroyImmediate(config);
+        public void TearDown()
+        {
+            UnityEngine.Object.DestroyImmediate(config);
+        }
 
         [Test]
         public void ExpandedMission_WaitsForObjectivesAndMaintainsIndependentCheckpoints()
@@ -183,6 +186,103 @@ namespace FiveRivers.Tests
             Assert.IsFalse(log.Any(t => t.Reason == TransitionReason.HardCap));
         }
 
+        // 2026-11-28 (사용자 지시 "좀 더 급박한 설계로 바꿈과 동시에 얼마나 버텨야 하는지를 보여주고"): 화면의 남은 시간
+        // (HoldTimerDisplay)은 TimeToNextBoundary 만 쓴다. 그 값이 0이 되는 순간에 실제로 전환이 일어나야 한다 (거짓 타이머 금지).
+        [Test]
+        public void TimeToNextBoundary_IsTheRealLimit_ScoutRegroupTank()
+        {
+            config.legacyExhibitMode = false;
+            Assert.IsTrue(double.IsPositiveInfinity(flow.TimeToNextBoundary), "회차 전에는 걸릴 규칙이 없다");
+            flow.StartRun();
+            flow.ReportGoalMet(FlowSection.Tutorial);
+            Assert.AreEqual(FlowSection.Scout, flow.Section);
+            flow.Tick(10);
+            Assert.AreEqual(flow.ScoutCap - 10, flow.TimeToNextBoundary, Eps); // 2026-11-29: 일반판 정찰 상한
+
+            flow.ReportGoalMet(FlowSection.Scout);
+            flow.ReportGoalMet(FlowSection.Assault);
+            Assert.AreEqual(FlowSection.Regroup, flow.Section);
+            flow.Tick(5);
+            double left = flow.TimeToNextBoundary;
+            Assert.AreEqual(config.regroupCap - 5, left, Eps);
+            flow.Tick(left - 0.01);
+            Assert.AreEqual(FlowSection.Regroup, flow.Section, "표시가 0이 되기 전에 넘어가지 않는다");
+            flow.Tick(0.02);
+            Assert.AreEqual(FlowSection.WestAssault, flow.Section, "표시가 0이 되면 서쪽 공세");
+            Assert.AreEqual(config.westAssaultCap, flow.TimeToNextBoundary, 0.05);
+
+            flow.ReportGoalMet(FlowSection.WestAssault);
+            flow.ReportGoalMet(FlowSection.Silence);
+            flow.Tick(config.s4Min);
+            Assert.AreEqual(FlowSection.Tank, flow.Section);
+            Assert.AreEqual(Math.Min(flow.TankAttemptLimit, config.s5Cap), flow.TimeToNextBoundary, Eps, "전차는 이번 시도의 제한");
+            Assert.Greater(flow.TankHitsToStop, 0);
+            flow.Tick(flow.TimeToNextBoundary + 0.01);
+            Assert.AreEqual(1, flow.TankFailures, "표시가 0이 되면 시도 실패");
+        }
+
+        // 2026-11-28 같은 지시: 재정비 상한 90 → 60초. 보충(걸음 · F) + 최만수에게 걸어가기 + 대화(8초)가 들어가는 길이는 남긴다.
+        [Test]
+        public void ExpandedRegroupCap_IsTight_ButLeavesTheLetter()
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<FlowConfig>(FlowConfigPath);
+            // 2026-11-30 (기획 검토 문제 6): 흉벽을 쌓는 동안 시계를 멈추지 않는 대신 상한 60 → 70초 (박격포 탄막 · 지혈 동안은 멈춤)
+            Assert.LessOrEqual(asset.regroupCap, 70f, "재정비가 다시 늘어지면 안 된다 (2026-11-28, 11-30 70초)");
+            Assert.GreaterOrEqual(asset.regroupCap, 45f, "최만수의 부탁(편지) 대화를 들을 시간");
+        }
+
+        // 2026-11-29 (사용자 지시 "방어구간 줄이고 … 스토리 몰입 위해 방어전 길이 줄이기"): 일반판 정찰 · 주 공세는 전용 상한으로
+        // 끝나고(남은 적은 물러간다), 전시판은 종전 s2Cap · s3Cap 그대로다 (BALANCE 1-2 검산 T1~T7).
+        [Test]
+        public void FullRun_GoesThroughTheSilence()
+        {
+            config.legacyExhibitMode = false;
+            {
+                Assert.AreEqual(config.regroupCap, flow.RegroupCap);
+                Assert.AreEqual(config.westAssaultCap, flow.WestAssaultCap);
+                flow.StartRun();
+                flow.ReportGoalMet(FlowSection.Tutorial);
+                flow.ReportGoalMet(FlowSection.Scout);
+                flow.ReportGoalMet(FlowSection.Assault);
+                flow.ReportGoalMet(FlowSection.Regroup);
+                flow.ReportGoalMet(FlowSection.WestAssault);
+                Assert.AreEqual(FlowSection.Silence, flow.Section);
+            }
+        }
+
+        [Test]
+        public void ExpandedScoutAndAssault_EndAtTheirOwnShorterCaps_ExhibitKeepsItsCaps()
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<FlowConfig>(FlowConfigPath);
+            Assert.Less(asset.expandedAssaultCap, asset.s3Cap, "일반판 주 공세 상한이 더 짧다");
+            Assert.LessOrEqual(asset.expandedAssaultCap, 90f, "주 공세가 다시 늘어지면 안 된다 (2026-11-29)");
+            Assert.GreaterOrEqual(asset.expandedAssaultCap, 75f, "마지막 물결(40초)이 들판을 건너와 싸울 시간");
+            Assert.LessOrEqual(asset.expandedScoutCap, asset.s2Cap);
+            Assert.LessOrEqual(asset.westAssaultCap, 60f, "서쪽 공세 상한 120 → 60초 (2026-11-29)");
+            Assert.GreaterOrEqual(asset.westAssaultCap, 45f, "최만수 전사(30초) 뒤 남은 적을 정리할 시간");
+
+            Assert.AreEqual(config.s2Cap, flow.ScoutCap, "전시판");
+            Assert.AreEqual(config.s3Cap, flow.AssaultCap, "전시판");
+            config.legacyExhibitMode = false;
+            Assert.AreEqual(config.expandedScoutCap, flow.ScoutCap);
+            Assert.AreEqual(config.expandedAssaultCap, flow.AssaultCap);
+
+            flow.StartRun();
+            flow.ReportGoalMet(FlowSection.Tutorial);
+            flow.Tick(config.expandedScoutCap - Step);
+            Assert.AreEqual(FlowSection.Scout, flow.Section);
+            flow.Tick(Step * 2);
+            Assert.AreEqual(FlowSection.Assault, flow.Section, "정찰 상한에서 주 공세");
+            double start = log.Last().Time; // the scout cap: the assault began there, a moment before RunTime
+            Assert.AreEqual(start + config.expandedAssaultCap - flow.RunTime, flow.TimeToNextBoundary, Eps, "화면의 남은 시간 = 실제 상한");
+            flow.Tick(start + config.expandedAssaultCap - Step - flow.RunTime);
+            Assert.AreEqual(FlowSection.Assault, flow.Section);
+            flow.Tick(Step * 2);
+            Assert.AreEqual(FlowSection.Regroup, flow.Section);
+            AssertTransition(log.Last(), TransitionReason.SectionCap, start + config.expandedAssaultCap);
+            Assert.AreEqual(1, retreats, "상한에서 남은 적은 물러간다");
+        }
+
         // 기존 시연 모드는 새 상한 값과 무관하게 같은 전환을 낸다.
         [Test]
         public void LegacyMode_IgnoresExpandedSafetyCaps()
@@ -192,6 +292,7 @@ namespace FiveRivers.Tests
             var baseline = log.Select(t => t.ToString()).ToList();
             log.Clear();
             config.regroupCap = config.westAssaultCap = config.dawnCap = config.hillAssaultCap = config.resultCap = 0.5f;
+            config.expandedScoutCap = config.expandedAssaultCap = 0.5f; // 2026-11-29: 일반판 전용 상한도 전시판에 영향 없음
             flow.StartRun();
             RunToEnd();
             CollectionAssert.AreEqual(baseline, log.Select(t => t.ToString()).ToList());
@@ -597,6 +698,40 @@ namespace FiveRivers.Tests
                     Assert.LessOrEqual(Entry(FlowSection.Tank).Time, config.tankEntryDeadline + Eps, where);
                 Assert.IsFalse(pausedAfterForced, where);
             }
+        }
+    
+        // 2026-12-02 일시정지 메뉴 "체크포인트에서 다시": 실패로 세지 않고 지금 구간의 체크포인트로만, 체크포인트 없는 구간은 안 된다
+        [Test]
+        public void RetryFromMenu_ReturnsToCheckpointWithoutCountingFailure()
+        {
+            config.legacyExhibitMode = false;
+            flow.StartRun();
+            Assert.IsFalse(flow.CanRetryFromMenu);
+            Assert.IsFalse(flow.RetryFromMenu());
+            Assert.AreEqual(0, retries.Count);
+            flow.ReportGoalMet(FlowSection.Tutorial);
+            flow.ReportGoalMet(FlowSection.Scout);
+            Assert.AreEqual(FlowSection.Assault, flow.Section);
+            flow.Tick(30);
+            flow.SetPaused(true);
+            Assert.IsTrue(flow.RetryFromMenu());
+            Assert.AreEqual(FlowCheckpoint.MainAssault, retries.Last());
+            Assert.AreEqual(0, flow.Checkpoints.Failures(FlowCheckpoint.MainAssault));
+            Assert.IsFalse(flow.Paused);
+            Assert.AreEqual(0d, flow.SectionTime);
+            Assert.AreEqual(FlowSection.Assault, flow.Section);
+        }
+
+        // 2026-12-02 이어하기: 회차가 없을 때 새 회차를 열고 저장한 구간으로 바로 간다 (릴리스에서도 동작)
+        [Test]
+        public void ContinueFrom_OpensRunAtSavedSection()
+        {
+            config.legacyExhibitMode = false;
+            flow.ContinueFrom(FlowSection.WestAssault);
+            Assert.IsTrue(flow.IsRunning);
+            Assert.AreEqual(FlowSection.WestAssault, flow.Section);
+            Assert.AreEqual(TransitionReason.DebugJump, log.Last().Reason);
+            Assert.IsTrue(flow.CanRetryFromMenu);
         }
     }
 }

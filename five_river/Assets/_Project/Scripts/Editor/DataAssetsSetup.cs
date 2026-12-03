@@ -38,21 +38,22 @@ namespace FiveRivers.EditorTools
                 w.m1ReloadEmptyTime = 2.5f; w.m1ReloadPartialTime = 3.2f; w.m1EquipTime = 0.5f; w.m1UnequipTime = 0.4f;
                 w.hipFov = 70f; w.m1AimFov = 50f; w.aimBlendTime = 0.18f;
                 w.bazookaRockets = 5; w.bazookaReloadTime = 2.2f; w.bazookaEquipTime = 0.7f; w.bazookaAimFov = 55f; w.bazookaRecoilPitch = 4f;
-                w.rocketSpeed = 60f; w.rocketLifetime = 3f; w.rocketBlastRadius = 3f; w.rocketBlastDamage = 150f;
+                w.rocketSpeed = 60f; w.rocketLifetime = 3f; w.rocketBlastRadius = 3f; w.rocketBlastDamage = 150f; w.bazookaPreTankRockets = 2; w.rocketInfantryRadius = 1.5f; w.rocketInfantryMaxVictims = 1;
                 w.resupplyDistance = 2.2f;
             });
             Ensure<WaveConfig>("WaveConfig", w =>
             {
                 w.scouts = 2; w.mainAssault = 5; w.maxActive = 5; w.spawnInterval = 3f;
-                w.health = 100f; w.moveSpeed = 3.4f; w.retreatSpeed = 4.8f; w.coverHoldMin = 5f; w.coverHoldMax = 9f;
+                w.health = 100f; w.moveSpeed = 3.4f; w.retreatSpeed = 4.0f; /* 2026-12-01 AA 검수: 재생 1.2배 안 */ w.coverHoldMin = 5f; w.coverHoldMax = 9f;
                 w.fireIntervalMin = 2.6f; w.fireIntervalMax = 4.2f;
-                w.accuracyDark = 0.1f; w.accuracyLit = 0.35f; w.crouchedFactor = 0.25f; w.damage = 18f; w.expandedDamage = 35f; w.sightRange = 140f;
+                w.accuracyDark = 0.1f; w.accuracyLit = 0.35f; w.crouchedFactor = 0.25f; w.damage = 18f; w.expandedDamage = 50f; w.sightRange = 140f;
             });
             Ensure<FlareConfig>("FlareConfig", f =>
             {
                 f.scoutFlareDelay = 8f; f.assaultFirstDelay = 5f; f.assaultInterval = 24f;
                 f.burnTime = 16f; f.fadeTime = 3f; f.launchHeight = 45f; f.fallSpeed = 1.6f; f.swayAmplitude = 1.5f;
                 f.lightIntensity = 1900f; f.lightRange = 110f;
+                f.bounceAlbedo = 0.22f; f.bounceStrength = 1f; f.bounceSoil = new Color(0.62f, 0.5f, 0.38f); f.bounceRangePad = 30f;
             });
             Ensure<TutorialConfig>("TutorialConfig", t =>
             {
@@ -97,13 +98,13 @@ namespace FiveRivers.EditorTools
             g.objectiveAssault = "진지를 지켜라 · 밝을 때 엄폐해서 쏴라";
             g.objectiveSilence = "탄약 상자에서 탄약을 보충하라";
             g.objectiveTankMove = "측면 둔덕으로 이동하라";
-            g.objectiveTankFire = "바주카로 전차 옆면을 노려라";
+            g.objectiveTankFire = "전차를 막아라 · 옆구리로 돌아 들어가라"; // 2026-11-29: GameText.asset 과 맞춤
             g.objectiveAllySupport = "엎드려라";
 
             g.resupplyPrompt = "탄약 보충";
-            g.bazookaPrompt = "바주카 꺼내기";
-            g.m1Name = "M1 개런드";
-            g.bazookaName = "M20 바주카";
+            g.bazookaPrompt = "로켓포 꺼내기";
+            g.m1Name = "M1 소총";
+            g.bazookaName = "M20 3.5인치 로켓포";
 
             g.scoutSpotted = Line("분대장", "앞에 움직임 있다! 쏴!", 2.5f, "");
             g.flareUp = Line("분대장", "조명탄이다! 엄폐하고 쏴!", 2.8f, "");
@@ -112,7 +113,7 @@ namespace FiveRivers.EditorTools
             g.parkCall1 = Line("박용팔", "만수야.", 2.5f, "");
             g.parkCall2 = Line("박용팔", "최만수! …만수 못 봤어?", 3.5f, "");
             g.tankArrives = Line("분대장", "전차다! 정면은 안 돼, 옆으로 돌아!", 3.5f, "");
-            g.tankRicochet = Line("분대장", "옆구리! 옆구리를 노려!", 2.5f, "");
+            g.tankRicochet = Line("분대장", "튕겼다! 정면 말고, 옆으로 돌아서 쏴!", 2.5f, ""); // 2026-11-29: GameText.asset 과 맞춤
             g.allySupport = Line("분대장", "엎드려! 지원 온다!", 3f, "");
 
             g.resultDate = "1950년 8월 · 다부동";

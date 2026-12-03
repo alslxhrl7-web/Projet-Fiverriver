@@ -40,7 +40,21 @@ namespace FiveRivers.Narrative
         TankEntranceTake take;
         float time, clockBefore;
         int nextCue;
-        bool pending, lineSaid;
+        bool pending, lineSaid, pausedLastFrame;
+        // 2026-11-27 (검수 itch_20261126/raw/0070_Tank_048.9 · 0076_Tank_053.2): trees and boughs between the take's camera
+        // and the tank draw only their shadow for the length of the sequence (CutsceneSightline). The whole take is
+        // looked through when it starts, so nothing disappears in the middle of a shot; put back in Finish (run out,
+        // skipped, section left, retry) and OnDestroy.
+        readonly CutsceneSightline sightline = new CutsceneSightline();
+        public static float SightlineStep = 0.1f, TankMidHeight = 1.3f, TankHalfWidth = 2f, TankHeight = 2.8f;
+        public int SightlineHidden => sightline.HiddenCount;
+
+        void ClearSightline(Vector3 eye, Vector3 tankOnPlane)
+        {
+            var terrain = Terrain.activeTerrain;
+            float ground = terrain != null ? terrain.SampleHeight(tankOnPlane) + terrain.transform.position.y : tankOnPlane.y;
+            sightline.Clear(eye, new Vector3(tankOnPlane.x, ground + TankMidHeight, tankOnPlane.z), TankHalfWidth, TankHeight);
+        }
 
         public bool Playing { get; private set; }
         public float Elapsed => time;
@@ -69,6 +83,7 @@ namespace FiveRivers.Narrative
         void OnDestroy()
         {
             if (Playing) Finish(false);
+            sightline.Restore();
             if (director == null || director.Flow == null) return;
             director.Flow.SectionChanged -= OnSectionChanged;
             director.Flow.RetryRequested -= OnRetry;
@@ -102,10 +117,16 @@ namespace FiveRivers.Narrative
                 pending = false;
                 Begin();
             }
-            if (!Playing || director.Flow.Paused) return;
+            if (!Playing) return;
+            if (director.Flow.Paused)
+            {
+                pausedLastFrame = true;
+                return;
+            }
+            bool resumed = CutsceneRig.Resumed(ref pausedLastFrame);
             time += Time.deltaTime;
             var keys = Keyboard.current;
-            if (keys != null && time > SkipAfter && time < take.Duration - HandBack
+            if (keys != null && !resumed && time > SkipAfter && time < take.Duration - HandBack
                 && (keys.spaceKey.wasPressedThisFrame || keys.enterKey.wasPressedThisFrame))
                 time = take.Duration - HandBack; // skip straight to the hand-back
             float at = Mathf.Min(time, take.Duration);
@@ -124,6 +145,8 @@ namespace FiveRivers.Narrative
                 position += new Vector3(Mathf.PerlinNoise(t, 0.3f) - 0.5f, Mathf.PerlinNoise(0.7f, t) - 0.5f, 0f) * (0.07f * amount);
                 rotation *= Quaternion.Euler((Mathf.PerlinNoise(t, 5.1f) - 0.5f) * 1.4f * amount, (Mathf.PerlinNoise(9.2f, t) - 0.5f) * 1.4f * amount, 0f);
             }
+            // the shot as it is now (with its shake), until the view starts back into the player's eyes
+            if (back <= 0f) ClearSightline(position, frame.tankPosition);
             var eye = playerCamera.transform;
             sequenceCamera.transform.SetPositionAndRotation(Vector3.Lerp(position, eye.position, back), Quaternion.Slerp(rotation, eye.rotation, back));
             sequenceCamera.fieldOfView = Mathf.Lerp(frame.fieldOfView > 1f ? frame.fieldOfView : playerCamera.fieldOfView, playerCamera.fieldOfView, back);
@@ -142,10 +165,11 @@ namespace FiveRivers.Narrative
             // the player comes out of it looking up the road the tank is on
             var road = Vector3.Lerp(tank.RouteStart, tank.RouteHold, 0.62f) - player.transform.position;
             road.y = 0f;
+            var facingBefore = player.transform.rotation;
             if (road.sqrMagnitude > 1f) player.transform.rotation = Quaternion.LookRotation(road);
 
             var leader = points.parkSpot != null ? points.parkSpot.position : player.transform.position;
-            foreach (var ally in FindObjectsByType<AllyCombatant>(FindObjectsInactive.Exclude))
+            foreach (var ally in FindObjectsByType<AllyCombatant>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
                 if (ally.name == "ParkYongpal") leader = ally.transform.position;
             var context = new TankEntranceContext
             {
@@ -163,14 +187,23 @@ namespace FiveRivers.Narrative
                 Debug.LogWarning("[TankEntrance] take " + take.Name + " cannot play (data missing): the section starts as usual.");
                 subtitles.Say(copy.tankArrives);
                 take = null;
+                player.transform.rotation = facingBefore; // no sequence, so no unexplained turn (2026-11-25)
                 return;
             }
 
             EnsureCamera();
             EnsureBars();
+            // every shot of the take, before the first frame is drawn (a take's Evaluate is a function of time only)
+            sightline.Restore();
+            for (float t = 0f; t <= take.Duration - HandBack; t += Mathf.Max(0.02f, SightlineStep))
+            {
+                var shot = take.Evaluate(t);
+                ClearSightline(shot.cameraPosition, shot.tankPosition);
+            }
             time = 0f;
             nextCue = 0;
             lineSaid = false;
+            pausedLastFrame = false;
             Playing = true;
             tank.BeginScripted();
             director.InputGate.Block(this);
@@ -188,8 +221,7 @@ namespace FiveRivers.Narrative
             }
             objective.Hide();
             // the first-person arms and rifle are not part of the staged shots
-            playerRenderers = player.GetComponentsInChildren<Renderer>(false);
-            foreach (var r in playerRenderers) r.forceRenderingOff = true;
+            playerRenderers = CutsceneRig.HidePlayer(player);
             playerCamera.enabled = false;
             sequenceCamera.enabled = true;
             bars.gameObject.SetActive(true);
@@ -217,12 +249,13 @@ namespace FiveRivers.Narrative
         void Finish(bool completed)
         {
             Playing = false;
+            sightline.Restore();
             tank.EndScripted();
             director.InputGate.Unblock(this);
             director.ClockScale = clockBefore;
             if (hud != null) hud.Cinematic = false;
             if (playerHealth != null) playerHealth.Invulnerable = invulnerableBefore;
-            if (playerRenderers != null) foreach (var r in playerRenderers) if (r != null) r.forceRenderingOff = false;
+            CutsceneRig.ShowPlayer(player, playerRenderers);
             if (sequenceCamera != null) sequenceCamera.enabled = false;
             if (playerCamera != null) playerCamera.enabled = true;
             if (bars != null) bars.gameObject.SetActive(false);
@@ -278,10 +311,13 @@ namespace FiveRivers.Narrative
         // Debug: show a take now, from the tank's first appearance.
         public void Preview(int which)
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            // the section jump only exists in the editor and development builds (DemoFlow.DebugJumpTo)
             ForceTake = which;
             var flow = director.Flow;
             if (flow.Section == FlowSection.Tank) flow.DebugJumpTo(FlowSection.Silence);
             flow.DebugJumpTo(FlowSection.Tank);
+#endif
         }
 
         public string DebugTitle => "전차 등장 연출";

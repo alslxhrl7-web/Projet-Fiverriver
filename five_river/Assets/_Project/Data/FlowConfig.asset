@@ -32,8 +32,10 @@ MonoBehaviour:
   forceEndingAt: 495
   allySupportDuration: 5
   hardCap: 540
-  regroupCap: 180
-  westAssaultCap: 240
-  dawnCap: 120
-  hillAssaultCap: 480
-  resultCap: 240
+  regroupCap: 70
+  westAssaultCap: 60
+  dawnCap: 90
+  hillAssaultCap: 420
+  resultCap: 150
+  expandedScoutCap: 45
+  expandedAssaultCap: 90

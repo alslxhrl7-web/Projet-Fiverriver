@@ -31,6 +31,7 @@ namespace FiveRivers.DebugTools
             // -fiverivers-smoke-runs 10 : 회차 수 (2-6 합격 기준 10회)
             int i = System.Array.IndexOf(args, "-fiverivers-smoke-runs");
             if (i >= 0 && i + 1 < args.Length && int.TryParse(args[i + 1], out int n)) runs = n;
+            Application.runInBackground = true; // an unfocused window would otherwise stall the check
             StartCoroutine(Run());
         }
 
@@ -57,7 +58,12 @@ namespace FiveRivers.DebugTools
                 health.Invulnerable = true;
                 yield return null;
                 Check(run, "start section", flow.Section == FlowSection.Tutorial);
-                Check(run, "player at spawn", Vector3.Distance(player.transform.position, points.playerSpawn.position) < 0.5f);
+                // 2026-12-01: 일반판 회차는 참호 뒤 길을 올라오는 오프닝(ApproachDirector)으로 시작해 플레이어가 그 출발점에 선다
+                // (회차 시작 다음 프레임에 옮김). 오프닝이 있으면 그 출발점, 없으면(전시판 · 오프닝 꺼짐) 예전 시작 위치로 잰다.
+                for (int f = 0; f < 5 && FiveRivers.Narrative.ApproachDirector.Active && !FiveRivers.Narrative.ApproachDirector.PlayerStart.HasValue; f++) yield return null;
+                var opening = FiveRivers.Narrative.ApproachDirector.PlayerStart;
+                if (opening.HasValue) Check(run, "player at opening start", Vector3.Distance(player.transform.position, opening.Value) < 0.5f);
+                else Check(run, "player at spawn", Vector3.Distance(player.transform.position, points.playerSpawn.position) < 0.5f);
                 Check(run, "ammo full", weapons.M1.Magazine.InClip == weapons.M1.Magazine.ClipSize && !weapons.BazookaUnlocked);
                 Check(run, "no enemies", enemies.AliveCount == 0);
                 Check(run, "tank hidden", !tank.Visible);
@@ -84,16 +90,22 @@ namespace FiveRivers.DebugTools
                     flow.ReportGoalMet(FlowSection.WestAssault);
                     Log("Simulated regroup and western objective completion.");
                 }
-                Check(run, "reached silence", flow.Section == FlowSection.Silence);
-                flow.ReportGoalMet(FlowSection.Silence);
-                yield return WaitWhileSection(flow, FlowSection.Silence);
+                {
+                    Check(run, "reached silence", flow.Section == FlowSection.Silence);
+                    flow.ReportGoalMet(FlowSection.Silence);
+                    yield return WaitWhileSection(flow, FlowSection.Silence);
+                }
                 Check(run, "tank section", flow.Section == FlowSection.Tank && weapons.BazookaUnlocked && tank.Visible);
                 if (flow.Section != FlowSection.Tank)
                 {
                     flow.AbortToTitle();
                     break;
                 }
+                // 빌드에서도 바퀴 · 궤도가 구르는지 (메시 Read/Write · Burst에 달려 있다, 2026-11-13)
+                var gear = tank.GetComponentInChildren<TankRunningGear>();
+                float rolledBefore = gear != null ? gear.Distance(0) + gear.Distance(1) : 0f;
                 yield return new WaitForSecondsRealtime(1f);
+                Check(run, "tank tracks rolling", gear != null && gear.TrackCount == 2 && gear.Distance(0) + gear.Distance(1) - rolledBefore > 0.5f);
                 var body = tank.transform.GetChild(0);
                 tank.OnRocketHit(body.position, body.position - body.right * 40f);
                 tank.OnRocketHit(body.position, body.position - body.right * 40f);

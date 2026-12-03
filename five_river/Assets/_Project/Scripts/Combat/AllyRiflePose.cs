@@ -44,8 +44,8 @@ namespace FiveRivers.Combat
             rightLittle = animator.GetBoneTransform(HumanBodyBones.RightLittleProximal);
             leftPalmFrame = PalmFrame(leftHand, leftIndex, leftLittle, true);
             rightPalmFrame = PalmFrame(rightHand, rightIndex, rightLittle, false);
-            leftThumb = new[] { animator.GetBoneTransform(HumanBodyBones.LeftThumbProximal), animator.GetBoneTransform(HumanBodyBones.LeftThumbIntermediate), animator.GetBoneTransform(HumanBodyBones.LeftThumbDistal) };
-            rightThumb = new[] { animator.GetBoneTransform(HumanBodyBones.RightThumbProximal), animator.GetBoneTransform(HumanBodyBones.RightThumbIntermediate), animator.GetBoneTransform(HumanBodyBones.RightThumbDistal) };
+            leftThumb = Thumb(animator, true);
+            rightThumb = Thumb(animator, false);
             var skeleton = animator.avatar.humanDescription.skeleton;
             // Park (carry profile) needs the same native-hinge elbow rebuild when he shoulders the rifle to fire.
             if (fit != null && (fit.correctStandingReady || fit.correctCarryPose) && rightUpper != null && rightFore != null && rightHand != null
@@ -62,17 +62,27 @@ namespace FiveRivers.Combat
                     rightReadyElbowFrameValid = true;
                 }
             }
-            foreach (var chain in leftFingers) CacheFingerRest(chain, skeleton);
-            foreach (var chain in rightFingers) CacheFingerRest(chain, skeleton);
-            CacheFingerRest(leftThumb, skeleton); CacheFingerRest(rightThumb, skeleton);
+            foreach (var chain in leftFingers) CacheRest(chain, skeleton, fingerRest);
+            foreach (var chain in rightFingers) CacheRest(chain, skeleton, fingerRest);
+            CacheRest(leftThumb, skeleton, fingerRest); CacheRest(rightThumb, skeleton, fingerRest);
         }
+
+        // Set by AllyIdleLife while an idle clip plays over the standing carry: how far the chest has moved and turned
+        // from where the carry was fitted. The rifle is turned about RidePivot and shifted by the same, so it stays on
+        // the body instead of hanging in the air in front of the root while the man shifts his weight.
+        public Vector3 RidePivot, RideShift;
+        // Set by AllyCombatant each frame: the shoulder offset to use instead of the fit's (null = the fit's own).
+        public Vector3? ShoulderOverride;
+        // and the head settle onto the stock (x pitch, y lean, degrees) instead of the fit's
+        public Vector2? HeadOverride;
+        public Quaternion RideTurn = Quaternion.identity;
 
         public void Apply(Vector3 aim, float recoil)
         {
             // Park (carry profile) shoulders the rifle with the same contacts as the others: his delivered fire-arm
             // pose held the rifle at chest height once the crouch clip was straightened (2026-11-09).
             var currentFit = fit != null && fit.isActiveAndEnabled && (fit.correctShoulderedHands || fit.correctCarryPose) ? fit : null;
-            var shoulder = rightUpper.position + (currentFit != null ? root.TransformDirection(currentFit.shoulderOffset) : root.up * 0.025f);
+            var shoulder = rightUpper.position + (currentFit != null ? root.TransformDirection(ShoulderOverride ?? currentFit.shoulderOffset) : root.up * 0.025f);
             var forward = (aim - shoulder).normalized;
             var rotation = Quaternion.LookRotation(forward, root.up);
             var animatedAxis = leftHand.position - rightHand.position;
@@ -101,15 +111,54 @@ namespace FiveRivers.Combat
             if (currentFit != null && head != null)
             {
                 // Settle the head onto the stock instead of moving the butt through the harness.
-                if (currentFit.shoulderedHeadLean != 0f)
+                float headPitch = HeadOverride.HasValue ? HeadOverride.Value.x : currentFit.shoulderedHeadPitch;
+                float headLean = HeadOverride.HasValue ? HeadOverride.Value.y : currentFit.shoulderedHeadLean;
+                if (headLean != 0f)
                 {
-                    var lean = Quaternion.AngleAxis(currentFit.shoulderedHeadLean, head.forward);
+                    var lean = Quaternion.AngleAxis(headLean, head.forward);
                     if (neck != null) neck.rotation = lean * neck.rotation;
                     else head.rotation = lean * head.rotation;
                 }
-                if (currentFit.shoulderedHeadPitch != 0f)
-                    head.rotation *= Quaternion.Euler(currentFit.shoulderedHeadPitch, 0f, 0f);
+                if (headPitch != 0f)
+                    head.rotation *= Quaternion.Euler(headPitch, 0f, 0f);
             }
+        }
+
+        // 2026-11-24 (사용자 지시 "새벽고지에서 어깨에 총 매고"): standing at dawn with the rifle slung on his back, both
+        // arms hang at his sides, elbows a little bent (a straight arm read stiff). Offsets from each shoulder joint in the
+        // chest's own frame (the standing idle turns the chest about 40 degrees from the feet), metres, right side; the
+        // left is mirrored. The elbow hint points back and a little out.
+        public static Vector3 HangHand = new Vector3(0.05f, -0.44f, 0.05f);
+        // 2026-12-01 (화면 확인 B5_dawn_Ally_3_lhand): 등에 멘 소총의 개머리판이 왼쪽 엉덩이 뒤로 내려와 늘어뜨린 왼손에 닿았다 →
+        // 왼손만 이만큼 더 옮긴다(왼손 기준: x 바깥쪽 +, y 위 +, z 앞 +, m)
+        public static Vector3 HangLeftClear = new Vector3(0.03f, 0f, 0.05f);
+        static readonly Vector3 HangElbow = new Vector3(.25f, -.3f, -.9f);
+        public void ApplySlungArms()
+        {
+            if (rightUpper == null || leftUpper == null) return;
+            var right = rightUpper.position - leftUpper.position; right.y = 0f;
+            if (right.sqrMagnitude < 1e-4f) right = root.right;
+            right.Normalize();
+            var up = Vector3.up; var forward = Vector3.Cross(right, up);
+            var mirror = new Vector3(-1f, 1f, 1f);
+            System.Func<Vector3, Vector3> torso = v => right * v.x + up * v.y + forward * v.z;
+            // fingers down and a little forward, palm to the thigh
+            var rightRotation = Quaternion.LookRotation((-up + forward * 0.2f).normalized, -right) * Quaternion.Inverse(rightPalmFrame);
+            Solve(rightUpper, rightFore, rightHand, rightUpper.position + torso(HangHand), rightRotation, torso(HangElbow), fit, true);
+            var leftRotation = Quaternion.LookRotation((-up + forward * 0.2f).normalized, right) * Quaternion.Inverse(leftPalmFrame);
+            Solve(leftUpper, leftFore, leftHand, leftUpper.position + torso(Vector3.Scale(HangHand + HangLeftClear, mirror)), leftRotation, torso(Vector3.Scale(HangElbow, mirror)), fit, true);
+            // 2026-12-01 (12-01 동작 검수: 정규군 서 있을 때 빈손이 주먹): 소총이 등에 있으니 늘어뜨린 두 손은 서 있기 클립의 쥔 손 대신
+            // 반쯤 편 손 (오프닝 분대원의 RelaxedHands 와 같은 비율). 프레임마다 한 번만 불린다(AllyCombatant.LateUpdate).
+            foreach (var chain in leftFingers) RelaxChain(chain, RelaxedHands.Share);
+            foreach (var chain in rightFingers) RelaxChain(chain, RelaxedHands.Share);
+            RelaxChain(leftThumb, RelaxedHands.ThumbShare);
+            RelaxChain(rightThumb, RelaxedHands.ThumbShare);
+        }
+
+        void RelaxChain(Transform[] chain, float share)
+        {
+            foreach (var bone in chain)
+                if (bone != null && fingerRest.TryGetValue(bone, out var rest)) bone.localRotation = RelaxedHands.Relax(rest, bone.localRotation, share, 1f);
         }
 
         // Standing carry: the ready pose for the opt-in actor, Park's carry profile otherwise.
@@ -134,13 +183,18 @@ namespace FiveRivers.Combat
         // while the body bobbed and bent under it, and the face looked at the ground. While he moves the rifle is
         // carried on the chest so it moves with the body, and he looks where he is going. The run also squares
         // the chest to the slope and leans into it.
-        public bool ApplyPortArms(float advance = 0f, float run = 0f)
+        // ease: 1 once the fighting is over (the dawn on the crest). Standing at the level port arms there he looked
+        // as if he were still covering someone with the rifle (2026-11-15): the muzzle comes down and the rifle hangs
+        // lower in front of him.
+        public static float EasePitch = 34f, EaseYaw = -10f;
+        public static Vector3 EaseOffset = new Vector3(0f, -0.12f, -0.02f);
+        public bool ApplyPortArms(float advance = 0f, float run = 0f, float ease = 0f)
         {
             if (fit == null || !fit.isActiveAndEnabled) return false;
             run = Mathf.Clamp01(run);
             advance = Mathf.Clamp(advance, 0f, 1f - run);
             if (run > 0f) LeanIntoRun(run);
-            ApplyCarryContacts(advance, run);
+            ApplyCarryContacts(advance, run, Mathf.Clamp01(ease) * (1f - advance - run));
             if (advance + run > 0f) FaceAhead(advance, run);
             return true;
         }
@@ -154,11 +208,13 @@ namespace FiveRivers.Combat
         // High port: muzzle up past the left shoulder. The roll keeps the support forearm untwisted
         // (at 0 and below its sleeve corkscrewed into a dark band).
         public static Vector3 RunEuler = new Vector3(-38f, -68f, 25f);
-        // Crouched advance: low ready, the rifle in front of the belt pointing ahead and a little left, level
-        // once the bent chest has tipped it (a wider yaw carried it sideways like a bar).
+        // Crouched advance: the same high port as the run (2026-11-16). The crouched gait only shows for the first
+        // steps and the last ones before a halt, so a low ready of its own made the rifle swing to the waist and
+        // back on every start and stop, and on screen it read as a bar held sideways in one hand.
+        // (was: offset (.02, -.27, .17), euler (-14, -30, 20))
         public static float AdvanceFollow = .6f;
-        public static Vector3 AdvanceOffset = new Vector3(.02f, -.27f, .17f);
-        public static Vector3 AdvanceEuler = new Vector3(-14f, -30f, 20f);
+        public static Vector3 AdvanceOffset = new Vector3(.02f, -.25f, .15f);
+        public static Vector3 AdvanceEuler = new Vector3(-38f, -68f, 25f);
         public static float AdvanceLook = -.16f, RunLook = -.08f; // how far below level he looks
         static readonly Vector3 CarryRightElbow = new Vector3(.4f, -.4f, -.1f), CarryLeftElbow = new Vector3(-.3f, -.5f, .05f);
         // Moving: both elbows down and in, close to how the arms hang. With flatter hints Park's longer arms
@@ -188,10 +244,12 @@ namespace FiveRivers.Combat
             head.rotation = Quaternion.Slerp(head.rotation, Quaternion.LookRotation(direction, root.up), .85f * weight);
         }
 
-        void ApplyCarryContacts(float advance = 0f, float run = 0f)
+        void ApplyCarryContacts(float advance = 0f, float run = 0f, float ease = 0f)
         {
-            var position = root.TransformPoint(fit.carryPosition);
+            var position = root.TransformPoint(fit.carryPosition + EaseOffset * ease);
             var rotation = root.rotation * Quaternion.Euler(fit.carryEuler);
+            // at ease the muzzle tips down about the rifle's own cross axis, wherever the carry points it
+            if (ease > 0f) rotation = Quaternion.AngleAxis(EaseYaw * ease, root.up) * rotation * Quaternion.Euler(EasePitch * ease, 0f, 0f);
             float moving = advance + run;
             if (moving > 0f && hips != null)
             {
@@ -206,10 +264,21 @@ namespace FiveRivers.Combat
                 position = Vector3.Lerp(position, mid + torso * Vector3.Lerp(AdvanceOffset, RunOffset, gait), moving);
                 rotation = Quaternion.Slerp(rotation, movingRotation, moving);
             }
+            // an idle clip is moving his chest: the carried rifle rides with it (AllyIdleLife; identity otherwise)
+            position = RidePivot + RideTurn * (position - RidePivot) + RideShift;
+            rotation = RideTurn * rotation;
             weapon.SetPositionAndRotation(position, rotation);
             var rightRotation = Quaternion.LookRotation(weapon.TransformDirection(new Vector3(0f, .35f, 1f)), -weapon.right) * Quaternion.Inverse(rightPalmFrame);
             Solve(rightUpper, rightFore, rightHand, weapon.TransformPoint(new Vector3(.03f, -.065f, -.19f)), rightRotation, root.TransformDirection(Vector3.Lerp(CarryRightElbow, RunRightElbow, moving)), fit, true);
             Solve(leftUpper, leftFore, leftHand, weapon.TransformPoint(fit.supportWristGrip), SupportRotation(fit.supportPalmDirection), root.TransformDirection(Vector3.Lerp(CarryLeftElbow, RunLeftElbow, moving)), fit, true);
+            Grip(leftFingers, leftThumb, leftIndex, leftLittle, false);
+            Grip(rightFingers, rightThumb, rightIndex, rightLittle, true);
+        }
+
+        // 2026-12-01 (AA 검수: 숙여 달리기 동작에서 박용팔의 왼손이 펴진 채 손가락이 서고 소총이 손바닥에 얹혀 떠 있었다):
+        // 달리기 동작이 소총을 들고 있을 때도 두 손가락은 소총을 감싸 쥔다
+        public void GripHands()
+        {
             Grip(leftFingers, leftThumb, leftIndex, leftLittle, false);
             Grip(rightFingers, rightThumb, rightIndex, rightLittle, true);
         }
@@ -219,7 +288,7 @@ namespace FiveRivers.Combat
             // Only the opt-in standing actor uses these contacts. The source grip placed
             // his MCPs 8 cm ahead of the stock wrist, crushing the palm under the receiver.
             var shoulder = rightUpper.position + root.TransformDirection(new Vector3(.025f, -.02f, .025f));
-            var rotation = root.rotation * Quaternion.Euler(30f, -10f, 0f);
+            var rotation = RideTurn * root.rotation * Quaternion.Euler(30f, -10f, 0f); // the shoulder already moves with the chest
             weapon.SetPositionAndRotation(shoulder - rotation * Butt, rotation);
             var rightRotation = Quaternion.LookRotation(weapon.TransformDirection(new Vector3(0f, .15f, 1f)), -weapon.right)
                 * Quaternion.Inverse(rightPalmFrame);
@@ -331,14 +400,15 @@ namespace FiveRivers.Combat
             return Quaternion.LookRotation(along, Vector3.Cross(weapon.forward, along)) * Quaternion.Inverse(leftPalmFrame);
         }
 
-        void CacheFingerRest(Transform[] chain, SkeletonBone[] skeleton)
+        // the rest rotation of each bone of a finger chain, from the avatar's skeleton (also used by EnemyHandIK)
+        internal static void CacheRest(Transform[] chain, SkeletonBone[] skeleton, System.Collections.Generic.Dictionary<Transform, Quaternion> into)
         {
             foreach (var bone in chain)
             {
                 if (bone == null) continue;
                 var rotation = bone.localRotation;
                 foreach (var rest in skeleton) if (rest.name == bone.name) { rotation = rest.rotation; break; }
-                fingerRest[bone] = rotation;
+                into[bone] = rotation;
             }
         }
 
@@ -407,7 +477,13 @@ namespace FiveRivers.Combat
             }
         }
 
-        static Transform[][] Fingers(Animator animator, bool left)
+        internal static Transform[] Thumb(Animator animator, bool left)
+        {
+            int first = (int)(left ? HumanBodyBones.LeftThumbProximal : HumanBodyBones.RightThumbProximal);
+            return new[] { animator.GetBoneTransform((HumanBodyBones)first), animator.GetBoneTransform((HumanBodyBones)(first + 1)), animator.GetBoneTransform((HumanBodyBones)(first + 2)) };
+        }
+
+        internal static Transform[][] Fingers(Animator animator, bool left)
         {
             var result = new Transform[4][];
             // HumanBodyBones keeps each finger's proximal/intermediate/distal triplet contiguous.
@@ -440,8 +516,83 @@ namespace FiveRivers.Combat
             }
         }
 
+        // Rigify clips (2026-11-18, AllyClipPlayer): put a hand that holds the rifle in the clip back on its grip. The
+        // elbow keeps the plane the clip bends it in (no fit: the bend comes from the current elbow), the wrist the
+        // clip's own turn.
+        public static void SolveArm(Transform upper, Transform fore, Transform hand, Vector3 target, Quaternion handRotation) =>
+            Solve(upper, fore, hand, target, handRotation, Vector3.zero, null);
+
+        // (2026-11-25) The last place each hand was asked for this frame, so a rifle the arms cannot reach can be brought in.
+        struct Request { public int frame; public Vector3 target; }
+        static readonly System.Collections.Generic.Dictionary<Transform, Request> requests = new System.Collections.Generic.Dictionary<Transform, Request>();
+
+        public static bool BringIntoReach = true;
+        public static float ReachShare = 0.995f;   // of the arm's full length: the farthest a grip may be (a hair short of locking the elbow)
+
+        // 2026-11-25 (고지 출발 손): the grip this hand was last asked for this frame, if the hand is still on its way there
+        // (on it, or stopped short of it straight out from the shoulder). AllyPoseFade remembers this, not where the hand
+        // stopped short, so the fade and KeepInReach after it aim at the same grip. A grip asked before something else moved
+        // the rifle and the arm again this frame (a clip easing out, AllyClipPlayer.Hold) is not where he holds it: measured
+        // at the hill start, KeepInReach put both hands on such a grip, 53-64 cm off the rifle.
+        public static bool AskedThisFrame(Transform upper, Transform hand, out Vector3 target)
+        {
+            target = default;
+            if (upper == null || hand == null || !requests.TryGetValue(hand, out var r) || r.frame != Time.frameCount) return false;
+            float off = Vector3.Distance(hand.position, r.target);
+            float beyond = Vector3.Distance(upper.position, r.target) - Vector3.Distance(upper.position, hand.position);
+            if (off > 0.005f && off > beyond + 0.02f) return false;
+            target = r.target;
+            return true;
+        }
+
+        // 2026-11-25 (인계 남은 일 3, 1배속 측정): changing between ways of holding (the crouched run's port arms, the standing aim,
+        // the hill start's run) the rifle is mixed in the body's frame while the body itself crouches or stands up, so for 0.1-0.4 s
+        // the rifle hung where the arms could not reach: grips 1.2-1.5 arm lengths from the shoulder, the left hand 13-17 cm and the
+        // right 24 cm off it. After everything has placed rifle and hands this frame: if a hand asked for a grip it cannot reach, the
+        // rifle (and both grips with it) comes in toward the shoulders until both are in reach, and the arms are solved again.
+        // A frame where both reach is left as it is. False when there was nothing to do.
+        public static bool KeepInReach(Transform weapon, Transform leftUpper, Transform leftFore, Transform leftHand,
+            Transform rightUpper, Transform rightFore, Transform rightHand)
+        {
+            if (!BringIntoReach || weapon == null || leftUpper == null|| leftFore == null || leftHand == null || rightUpper == null || rightFore == null || rightHand == null) return false;
+            if (!AskedThisFrame(leftUpper, leftHand, out var lTarget) || !AskedThisFrame(rightUpper, rightHand, out var rTarget)) return false;
+            // the grips in the rifle's frame: they move with it
+            var lLocal = weapon.InverseTransformPoint(lTarget); var rLocal = weapon.InverseTransformPoint(rTarget);
+            var lShoulder = leftUpper.position; var rShoulder = rightUpper.position;   // the rifle moves, the shoulders do not
+            float lReach = (Vector3.Distance(lShoulder, leftFore.position) + Vector3.Distance(leftFore.position, leftHand.position)) * ReachShare;
+            float rReach = (Vector3.Distance(rShoulder, rightFore.position) + Vector3.Distance(rightFore.position, rightHand.position)) * ReachShare;
+            bool moved = false;
+            for (int i = 0; i < 6; i++)
+            {
+                var le = Excess(lShoulder, weapon.TransformPoint(lLocal), lReach);
+                var re = Excess(rShoulder, weapon.TransformPoint(rLocal), rReach);
+                if (le.sqrMagnitude < 1e-6f && re.sqrMagnitude < 1e-6f) break;
+                // both short: halfway each, and again (they may pull apart)
+                var move = le.sqrMagnitude > 1e-6f && re.sqrMagnitude > 1e-6f ? (le + re) * 0.5f : le + re;
+                weapon.position -= move;
+                moved = true;
+            }
+            if (!moved) return false;
+            // the wrists as they were left (a fitted solve may have stopped short of the asked turn); moving the rifle did not turn it
+            var lRot = Quaternion.Inverse(weapon.rotation) * leftHand.rotation; var rRot = Quaternion.Inverse(weapon.rotation) * rightHand.rotation;
+            Solve(leftUpper, leftFore, leftHand, weapon.TransformPoint(lLocal), weapon.rotation * lRot, Vector3.zero, null);
+            Solve(rightUpper, rightFore, rightHand, weapon.TransformPoint(rLocal), weapon.rotation * rRot, Vector3.zero, null);
+            return true;
+        }
+
+        // this man's rifle and arms
+        public bool KeepInReach() => KeepInReach(weapon, leftUpper, leftFore, leftHand, rightUpper, rightFore, rightHand);
+
+        // how far past reach a grip is, along shoulder -> grip (zero within reach)
+        static Vector3 Excess(Vector3 shoulder, Vector3 grip, float reach)
+        {
+            var d = grip - shoulder; float m = d.magnitude;
+            return m > reach + 0.001f ? d * ((m - reach) / m) : Vector3.zero;
+        }
+
         static void Solve(Transform upper, Transform fore, Transform hand, Vector3 target, Quaternion rotation, Vector3 elbowDirection, AlliedRifleFit fit, bool palmContact = false)
         {
+            requests[hand] = new Request { frame = Time.frameCount, target = target };
             float a = Vector3.Distance(upper.position, fore.position);
             float b = Vector3.Distance(fore.position, hand.position);
             var delta = target - upper.position;
